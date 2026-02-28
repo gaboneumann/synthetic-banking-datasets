@@ -1,22 +1,20 @@
 """
 1_generate_datasets.py
-Responsabilidad ÚNICA: Generar cartola_personal.xlsx y libro_banco.xlsx
+Responsabilidad ÚNICA: Generar cartola_bancaria.xlsx y libro_auxiliar.xlsx
 con datos sintéticos bancarios chilenos y errores intencionales.
+Versión 2.0 — Nomenclatura profesional, RUT, errores Nivel 2 y 3.
 
 Uso: python scripts/1_generate_datasets.py
 """
 import sys
 from pathlib import Path
 
-# Permitir imports desde raíz del proyecto
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import numpy as np
 import pandas as pd
 from openpyxl import Workbook
-from openpyxl.styles import (
-    Font, PatternFill, Alignment, Border, Side, numbers
-)
+from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 
 from scripts.config import (
@@ -32,13 +30,13 @@ from utils.generators import (
 )
 
 # ─── Estilos ──────────────────────────────────────────────────────────────────
-COLOR_HEADER_CARTOLA = "1F4E79"   # azul oscuro
-COLOR_HEADER_LIBRO   = "1A5632"   # verde oscuro
+COLOR_HEADER_CARTOLA = "1F4E79"
+COLOR_HEADER_LIBRO   = "1A5632"
 COLOR_FILA_PAR       = "EBF3FB"
 COLOR_FILA_PAR_LIBRO = "E9F5EE"
 COLOR_BLANCO         = "FFFFFF"
 
-FUENTE_BASE  = "Arial"
+FUENTE_BASE   = "Arial"
 FUENTE_TAMANO = 10
 
 borde_fino = Border(
@@ -82,80 +80,74 @@ def _ancho_columnas(ws, anchos: dict):
 def _agregar_hoja_metadata(wb: Workbook, tipo: str, n_transacciones: int):
     ws = wb.create_sheet("Metadatos")
     ws.sheet_view.showGridLines = False
-
     info = [
         ("Documento",         tipo),
-        ("Generado por",      "Script Sintético Bancario Chile"),
+        ("Generado por",      "Script Sintético Bancario Chile v2.0"),
         ("Fecha generación",  pd.Timestamp.now().strftime("%Y-%m-%d %H:%M")),
         ("Nº transacciones",  n_transacciones),
         ("Período",           "2024-01-01 al 2024-12-31"),
         ("Moneda",            "CLP (Peso Chileno)"),
-        ("Uso",               "Dataset sintético con errores intencionales para pruebas"),
-        ("Errores aplicados", "Básicos | Intermedios | Completos"),
+        ("Uso",               "Dataset sintético con errores intencionales para auditoría"),
+        ("Errores aplicados", "Nivel 1 | Nivel 2 | Nivel 3"),
+        ("Datos reales",      "NO — 100% sintético"),
     ]
-
     for i, (k, v) in enumerate(info, start=2):
         ws.cell(row=i, column=2, value=k).font = Font(name=FUENTE_BASE, bold=True, size=10)
         ws.cell(row=i, column=3, value=v).font = Font(name=FUENTE_BASE, size=10)
+    ws.column_dimensions["B"].width = 24
+    ws.column_dimensions["C"].width = 48
 
-    ws.column_dimensions["B"].width = 22
-    ws.column_dimensions["C"].width = 45
-
-# ─── Escritura de Cartola ─────────────────────────────────────────────────────
+# ─── Escritura de Cartola Bancaria ────────────────────────────────────────────
 
 def escribir_cartola(df: pd.DataFrame, ruta: Path):
     wb = Workbook()
     ws = wb.active
-    ws.title = "Cartola Personal"
+    ws.title = "Cartola Bancaria"
     ws.sheet_view.showGridLines = False
     ws.row_dimensions[1].height = 28
 
-    # Cabecera
     for col_idx, col_name in enumerate(df.columns, start=1):
         ws.cell(row=1, column=col_idx, value=col_name)
     _estilo_header(ws, 1, COLOR_HEADER_CARTOLA)
 
-    # Datos
     for row_idx, row in enumerate(df.itertuples(index=False), start=2):
         for col_idx, value in enumerate(row, start=1):
             cell = ws.cell(row=row_idx, column=col_idx)
-            if value != value:  # NaN check
-                cell.value = None
-            elif value == "":
+            if value != value or value == "":   # NaN o vacío
                 cell.value = None
             else:
                 cell.value = value
 
     _estilo_datos(ws, len(df), len(df.columns), COLOR_FILA_PAR)
 
-    # Formato moneda para Cargo, Abono y Saldo (columnas 3, 4, 5)
-    for col in [3, 4, 5]:
+    # Cargos(5), Abonos(6), Saldo(7)
+    for col in [5, 6, 7]:
         _formato_moneda(ws, col, len(df))
 
-    # Anchos
     _ancho_columnas(ws, {
-        "A": 14, "B": 42, "C": 16, "D": 16,
-        "E": 18, "F": 16, "G": 14, "H": 22,
+        "A": 14, "B": 14, "C": 42, "D": 18,
+        "E": 16, "F": 16, "G": 18, "H": 16, "I": 22,
     })
 
-    # Freeze encabezado
     ws.freeze_panes = "A2"
+    _agregar_hoja_metadata(wb, "Cartola Bancaria", len(df))
 
-    _agregar_hoja_metadata(wb, "Cartola Personal", len(df))
-
-    # Hoja de errores aplicados
+    # Hoja errores
     ws_err = wb.create_sheet("Errores Aplicados")
     ws_err.sheet_view.showGridLines = False
     errores = [
-        ("Nivel",       "Tipo de Error",                          "Alcance"),
-        ("Básico",      "Desfase de fechas ±1-3 días",            "~30% filas"),
-        ("Básico",      "Referencias incompletas/truncadas",      "~10% filas"),
-        ("Básico",      "Descripciones truncadas",                "~5% filas"),
-        ("Intermedio",  "Registros duplicados",                   "~2.5% filas"),
-        ("Intermedio",  "Campos vacíos",                          "~5% por columna"),
-        ("Intermedio",  "Variación de formato (mayús/espacios)",  "~20% filas"),
-        ("Completo",    "Valores NULL en montos",                 "~3% por columna"),
-        ("Completo",    "Reordenamiento aleatorio",               "100% del dataset"),
+        ("Nivel",  "Tipo de Error",                              "Alcance"),
+        ("N1",     "Desfase de fechas ±1-3 días",               "~30% filas"),
+        ("N1",     "Cut-off de mes (30/31 → 01/02 siguiente)",   "Últimos 2 días de cada mes"),
+        ("N1",     "RUT con formato variable",                   "~40% filas"),
+        ("N1",     "Referencias incompletas/truncadas",          "~10% filas"),
+        ("N1",     "Glosas truncadas",                           "~5% filas"),
+        ("N2",     "Registros duplicados",                       "~2.5% filas"),
+        ("N2",     "Campos vacíos",                              "~5% por columna"),
+        ("N2",     "Variación de formato (mayús/espacios/tilde)","~20% filas"),
+        ("N3",     "Valores NULL en montos",                     "~3% por columna"),
+        ("N3",     "NULL en Nº Documento (fuerza match por monto+fecha)", "~3% filas"),
+        ("N3",     "Reordenamiento aleatorio",                   "100% del dataset"),
     ]
     for r, row in enumerate(errores, start=1):
         for c, val in enumerate(row, start=1):
@@ -165,19 +157,19 @@ def escribir_cartola(df: pd.DataFrame, ruta: Path):
                 cell.fill = PatternFill("solid", start_color=COLOR_HEADER_CARTOLA)
             else:
                 cell.font = Font(name=FUENTE_BASE, size=10)
-    ws_err.column_dimensions["A"].width = 14
-    ws_err.column_dimensions["B"].width = 42
-    ws_err.column_dimensions["C"].width = 20
+    ws_err.column_dimensions["A"].width = 6
+    ws_err.column_dimensions["B"].width = 50
+    ws_err.column_dimensions["C"].width = 30
 
     wb.save(ruta)
-    print(f"  ✓ Cartola guardada → {ruta}")
+    print(f"  ✓ Cartola bancaria guardada → {ruta}")
 
-# ─── Escritura de Libro del Banco ─────────────────────────────────────────────
+# ─── Escritura de Libro Auxiliar ─────────────────────────────────────────────
 
 def escribir_libro(df: pd.DataFrame, ruta: Path):
     wb = Workbook()
     ws = wb.active
-    ws.title = "Libro del Banco"
+    ws.title = "Libro Auxiliar"
     ws.sheet_view.showGridLines = False
     ws.row_dimensions[1].height = 28
 
@@ -188,41 +180,43 @@ def escribir_libro(df: pd.DataFrame, ruta: Path):
     for row_idx, row in enumerate(df.itertuples(index=False), start=2):
         for col_idx, value in enumerate(row, start=1):
             cell = ws.cell(row=row_idx, column=col_idx)
-            if value != value:
-                cell.value = None
-            elif value == "":
+            if value != value or value == "":
                 cell.value = None
             else:
                 cell.value = value
 
     _estilo_datos(ws, len(df), len(df.columns), COLOR_FILA_PAR_LIBRO)
 
-    # Moneda: Débito(4), Crédito(5), Balance(6)
-    for col in [4, 5, 6]:
+    # Debe(5), Haber(6), Saldo(7)
+    for col in [5, 6, 7]:
         _formato_moneda(ws, col, len(df))
 
     _ancho_columnas(ws, {
-        "A": 14, "B": 14, "C": 42, "D": 16,
-        "E": 16, "F": 18, "G": 18, "H": 16,
+        "A": 14, "B": 14, "C": 18, "D": 44,
+        "E": 16, "F": 16, "G": 18, "H": 18, "I": 16,
     })
 
     ws.freeze_panes = "A2"
-
-    _agregar_hoja_metadata(wb, "Libro del Banco", len(df))
+    _agregar_hoja_metadata(wb, "Libro Auxiliar de Banco", len(df))
 
     ws_err = wb.create_sheet("Errores Aplicados")
     ws_err.sheet_view.showGridLines = False
     errores = [
-        ("Nivel",       "Tipo de Error",                          "Alcance"),
-        ("Básico",      "Variación de montos ±2%",                "~15% filas"),
-        ("Básico",      "Referencias incompletas/truncadas",      "~8% filas"),
-        ("Básico",      "Descripciones truncadas",                "~4% filas"),
-        ("Intermedio",  "Registros duplicados",                   "~2.5% filas"),
-        ("Intermedio",  "Campos vacíos",                          "~5% por columna"),
-        ("Intermedio",  "Variación de formato (mayús/espacios)",  "~20% filas"),
-        ("Completo",    "Valores NULL en montos",                 "~3% por columna"),
-        ("Completo",    "Registros faltantes eliminados",         "1-2 filas"),
-        ("Completo",    "Reordenamiento aleatorio",               "100% del dataset"),
+        ("Nivel",  "Tipo de Error",                                      "Alcance"),
+        ("N1",     "RUT con formato variable (vs cartola)",              "~50% filas"),
+        ("N1",     "Glosas genéricas vs. específicas en cartola",        "Diseño estructural"),
+        ("N1",     "Variación mayúsculas y acentos en glosas",           "~20% filas"),
+        ("N2",     "Variación montos ±1.5% con cap $5.000",             "~15% filas"),
+        ("N2",     "Error de transposición si supera cap",              "Incluido en variación"),
+        ("N2",     "Honorarios: neto vs bruto (retención 13.75%)",      "Todas las filas HON"),
+        ("N2",     "Cut-off de mes en Fecha Contable",                  "Últimos 2 días de cada mes"),
+        ("N2",     "Referencias incompletas",                            "~8% filas"),
+        ("N2",     "NULL en Nº Referencia (fuerza match por monto+fecha)","~3% filas"),
+        ("N3",     "Many-to-One: 1 depósito = 3-4 facturas individuales","3 grupos"),
+        ("N3",     "Duplicado de comisiones bancarias",                  "~30% de filas COM"),
+        ("N3",     "Cheques girados no cobrados (registros eliminados)", "1-2 filas"),
+        ("N3",     "NULL en montos",                                     "~3% por columna"),
+        ("N3",     "Reordenamiento aleatorio",                           "100% del dataset"),
     ]
     for r, row in enumerate(errores, start=1):
         for c, val in enumerate(row, start=1):
@@ -232,19 +226,19 @@ def escribir_libro(df: pd.DataFrame, ruta: Path):
                 cell.fill = PatternFill("solid", start_color=COLOR_HEADER_LIBRO)
             else:
                 cell.font = Font(name=FUENTE_BASE, size=10)
-    ws_err.column_dimensions["A"].width = 14
-    ws_err.column_dimensions["B"].width = 42
-    ws_err.column_dimensions["C"].width = 20
+    ws_err.column_dimensions["A"].width = 6
+    ws_err.column_dimensions["B"].width = 52
+    ws_err.column_dimensions["C"].width = 30
 
     wb.save(ruta)
-    print(f"  ✓ Libro del banco guardado → {ruta}")
+    print(f"  ✓ Libro auxiliar guardado → {ruta}")
 
 # ─── Main ─────────────────────────────────────────────────────────────────────
 
 def main():
-    print("=" * 60)
-    print("  Generador de Datasets Sintéticos Bancarios Chilenos")
-    print("=" * 60)
+    print("=" * 65)
+    print("  Generador de Datasets Sintéticos Bancarios Chilenos v2.0")
+    print("=" * 65)
 
     print(f"\n[1/4] Generando {N_TRANSACCIONES} transacciones base...")
     df_base = generar_transacciones_base(N_TRANSACCIONES)
@@ -253,9 +247,9 @@ def main():
     print("\n[2/4] Construyendo estructuras limpias...")
     cartola_limpia = construir_cartola(df_base, SALDO_INICIAL)
     libro_limpio   = construir_libro(df_base, SALDO_INICIAL)
-    print("      Cartola y Libro construidos ✓")
+    print("      Cartola bancaria y libro auxiliar construidos ✓")
 
-    print("\n[3/4] Aplicando errores intencionales...")
+    print("\n[3/4] Aplicando errores intencionales (Nivel 1 → 2 → 3)...")
     cartola_con_errores = aplicar_errores_cartola(cartola_limpia)
     libro_con_errores   = aplicar_errores_libro(libro_limpio)
     print(f"      Cartola final: {len(cartola_con_errores)} filas")
@@ -265,11 +259,11 @@ def main():
     escribir_cartola(cartola_con_errores, ARCHIVO_CARTOLA)
     escribir_libro(libro_con_errores,     ARCHIVO_LIBRO)
 
-    print("\n" + "=" * 60)
+    print("\n" + "=" * 65)
     print("  ¡Listo! Archivos generados en data/output/")
-    print(f"  • cartola_personal.xlsx  ({len(cartola_con_errores)} filas)")
-    print(f"  • libro_banco.xlsx       ({len(libro_con_errores)} filas)")
-    print("=" * 60)
+    print(f"  • cartola_bancaria.xlsx  ({len(cartola_con_errores)} filas)")
+    print(f"  • libro_auxiliar.xlsx    ({len(libro_con_errores)} filas)")
+    print("=" * 65)
 
 if __name__ == "__main__":
     main()
