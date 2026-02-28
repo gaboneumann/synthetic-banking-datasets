@@ -1,11 +1,13 @@
 """
 generators.py — Funciones de generación de datos sintéticos bancarios chilenos.
+Versión 2.0 — Nomenclatura profesional, RUT, errores Nivel 2 y 3.
 """
 import random
 import string
 import numpy as np
 import pandas as pd
 from datetime import datetime, timedelta
+from calendar import monthrange
 
 import sys
 from pathlib import Path
@@ -13,13 +15,53 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 from scripts.config import (
     BANCOS, EMPRESAS_LUZ, EMPRESAS_AGUA, EMPRESAS_GAS,
     EMPRESAS_INET, EMPRESAS_CEL, TIENDAS_POS, EMPRESAS_EMPLEADORAS,
-    NOMBRES_CHILENOS, TIPOS_OPERACION, MONTO_MIN, MONTO_MAX,
-    FECHA_INICIO, FECHA_FIN, ERROR_RATES,
+    NOMBRES_CHILENOS, PROVEEDORES, TIPOS_OPERACION,
+    MONTO_MIN, MONTO_MAX, FECHA_INICIO, FECHA_FIN,
+    ERROR_RATES, RETENCION_HONORARIOS,
 )
 
 rng = np.random.default_rng(42)
 
-# ─── Utilidades básicas ───────────────────────────────────────────────────────
+# ─── RUT ──────────────────────────────────────────────────────────────────────
+
+def _generar_rut_base() -> tuple[int, str]:
+    """Genera un RUT chileno válido con dígito verificador correcto."""
+    numero = random.randint(5_000_000, 25_000_000)
+    digits = [int(d) for d in str(numero)]
+    factores = [2, 3, 4, 5, 6, 7]
+    suma = 0
+    for i, d in enumerate(reversed(digits)):
+        suma += d * factores[i % len(factores)]
+    resto = 11 - (suma % 11)
+    if resto == 11:
+        dv = "0"
+    elif resto == 10:
+        dv = "K"
+    else:
+        dv = str(resto)
+    return numero, dv
+
+def _formatear_rut(numero: int, dv: str, formato: int) -> str:
+    """
+    Formatos:
+      0 → 12.345.678-9  (con puntos y guión)
+      1 → 12345678-9    (solo guión)
+      2 → 123456789     (solo números, sin guión)
+    """
+    if formato == 0:
+        n = f"{numero:,}".replace(",", ".")
+        return f"{n}-{dv}"
+    elif formato == 1:
+        return f"{numero}-{dv}"
+    else:
+        return f"{numero}{dv}"
+
+def _rut_aleatorio(formato: int | None = None) -> str:
+    numero, dv = _generar_rut_base()
+    fmt = formato if formato is not None else random.randint(0, 2)
+    return _formatear_rut(numero, dv, fmt)
+
+# ─── Fechas ───────────────────────────────────────────────────────────────────
 
 def _fecha_aleatoria() -> datetime:
     inicio = datetime.strptime(FECHA_INICIO, "%Y-%m-%d")
@@ -27,15 +69,35 @@ def _fecha_aleatoria() -> datetime:
     delta  = (fin - inicio).days
     return inicio + timedelta(days=int(rng.integers(0, delta)))
 
+def _es_ultimo_dia_mes(fecha: datetime) -> bool:
+    _, ultimo = monthrange(fecha.year, fecha.month)
+    return fecha.day == ultimo
+
+def _fecha_cutoff(fecha: datetime) -> datetime:
+    """
+    Si la fecha cae en los últimos 2 días del mes,
+    la desplaza al 1 o 2 del mes siguiente (simulación de corte contable).
+    """
+    min_d, max_d = ERROR_RATES["cutoff_dias"]
+    delta = random.randint(min_d, max_d)
+    nueva = fecha + timedelta(days=delta)
+    return nueva
+
+# ─── Montos ───────────────────────────────────────────────────────────────────
+
 def _monto_aleatorio(tipo: str) -> int:
-    """Genera montos realistas según el tipo de operación."""
     if tipo == "sueldo":
         return int(rng.integers(800_000, 3_500_000))
+    if tipo == "honorarios":
+        # Monto bruto; la retención se aplica en el error
+        return int(rng.integers(200_000, 2_000_000))
     if tipo in ("pago_luz", "pago_agua", "pago_gas"):
         return int(rng.integers(15_000, 150_000))
     if tipo in ("pago_internet", "pago_celular"):
         return int(rng.integers(10_000, 60_000))
-    if tipo == "retiro":
+    if tipo == "contribuciones_tgr":
+        return int(rng.integers(50_000, 500_000))
+    if tipo == "giro_atm":
         return int(rng.choice([50_000, 100_000, 200_000, 500_000]))
     if tipo == "deposito":
         return int(rng.integers(100_000, 5_000_000))
@@ -43,63 +105,91 @@ def _monto_aleatorio(tipo: str) -> int:
         return int(rng.integers(2_000, 500_000))
     if tipo == "pago_comercio_elec":
         return int(rng.integers(5_000, 800_000))
-    # transferencias
+    if tipo == "comision_banco":
+        return int(rng.integers(2_000, 10_000))
+    if tipo == "pac":
+        return int(rng.integers(10_000, 200_000))
+    # TEF
     return int(rng.integers(MONTO_MIN, MONTO_MAX))
 
+# ─── Referencias y códigos ────────────────────────────────────────────────────
+
 def _referencia() -> str:
-    """Referencia interna de 10 dígitos."""
     return "".join(random.choices(string.digits, k=10))
+
+def _numero_comprobante(tipo: str, indice: int) -> str:
+    """
+    Formato ERP: EG-XXXX para egresos, IN-XXXX para ingresos.
+    """
+    es_ingreso = tipo in ("tef_in", "deposito", "sueldo", "honorarios")
+    prefijo = "IN" if es_ingreso else "EG"
+    return f"{prefijo}-{indice:04d}"
 
 def _codigo_transaccion(tipo: str) -> str:
     prefijos = {
-        "transferencia_out":  "TRF",
-        "transferencia_in":   "TRF",
+        "tef_out":            "TEF",
+        "tef_in":             "TEF",
+        "pac":                "PAC",
         "deposito":           "DEP",
-        "retiro":             "RET",
+        "giro_atm":           "ATM",
         "pago_luz":           "SRV",
         "pago_agua":          "SRV",
         "pago_gas":           "SRV",
         "pago_internet":      "SRV",
         "pago_celular":       "SRV",
+        "contribuciones_tgr": "TGR",
         "compra_pos":         "POS",
         "sueldo":             "ACR",
+        "honorarios":         "HON",
+        "comision_banco":     "COM",
         "pago_comercio_elec": "ECM",
     }
     return prefijos.get(tipo, "OTR") + "".join(random.choices(string.digits, k=6))
 
-# ─── Descripciones ────────────────────────────────────────────────────────────
+# ─── Glosas ───────────────────────────────────────────────────────────────────
 
-def _descripcion(tipo: str) -> str:
-    nombre  = random.choice(NOMBRES_CHILENOS)
-    banco   = random.choice(BANCOS)
-    empresa = random.choice(EMPRESAS_EMPLEADORAS)
+def _glosa_cartola(tipo: str) -> str:
+    """Glosas al estilo cartola bancaria (externas, concisas)."""
+    nombre   = random.choice(NOMBRES_CHILENOS)
+    banco    = random.choice(BANCOS)
+    empresa  = random.choice(EMPRESAS_EMPLEADORAS)
 
     mapa = {
-        "transferencia_out":  [
-            f"Transferencia a {nombre}",
-            f"Envío de dinero a {nombre} - {banco}",
-            f"Pago a tercero {nombre}",
+        "tef_out": [
+            f"TEF Enviada a {nombre}",
+            f"Transferencia Electrónica a {nombre} - {banco}",
+            f"Envío TEF {nombre}",
         ],
-        "transferencia_in": [
-            f"Transferencia desde {nombre}",
-            f"Recepción de fondos - {nombre}",
-            f"Depósito por transferencia de {nombre}",
+        "tef_in": [
+            f"TEF Recibida de {nombre}",
+            f"Transferencia Electrónica desde {nombre}",
+            f"Abono TEF {nombre} - {banco}",
+        ],
+        "pac": [
+            f"PAC {random.choice(EMPRESAS_LUZ)}",
+            f"PAC {random.choice(EMPRESAS_INET)}",
+            f"PAC {random.choice(EMPRESAS_CEL)}",
         ],
         "deposito": [
-            "Depósito en efectivo",
-            "Depósito remoto",
-            "Depósito en caja",
+            "Depósito en Efectivo",
+            "Depósito Remoto",
+            "Depósito en Caja",
+            "Depósito Cheque",
         ],
-        "retiro": [
-            "Retiro cajero automático",
-            "Retiro en efectivo sucursal",
-            "Giro cajero ATM",
+        "giro_atm": [
+            "Giro ATM",
+            "Retiro Cajero Automático",
+            "Giro Efectivo Sucursal",
         ],
         "pago_luz":  [f"Pago Luz {random.choice(EMPRESAS_LUZ)}"],
         "pago_agua": [f"Pago Agua {random.choice(EMPRESAS_AGUA)}"],
         "pago_gas":  [f"Pago Gas {random.choice(EMPRESAS_GAS)}"],
         "pago_internet": [f"Pago Internet {random.choice(EMPRESAS_INET)}"],
         "pago_celular":  [f"Pago Celular {random.choice(EMPRESAS_CEL)}"],
+        "contribuciones_tgr": [
+            "Pago Contribuciones TGR",
+            "Contribuciones Bienes Raíces TGR",
+        ],
         "compra_pos": [
             f"Compra POS {random.choice(TIENDAS_POS)}",
             f"Pago en {random.choice(TIENDAS_POS)}",
@@ -107,102 +197,179 @@ def _descripcion(tipo: str) -> str:
         "sueldo": [
             f"Sueldo {empresa}",
             f"Remuneración {empresa}",
-            f"Quincena {empresa}",
+            f"Centralización Remuneraciones {empresa}",
+        ],
+        "honorarios": [
+            f"Pago Honorarios {random.choice(NOMBRES_CHILENOS)}",
+            "Honorarios Profesionales",
+        ],
+        "comision_banco": [
+            "Cobro Comisión Mantenimiento",
+            "Comisión Administración Cuenta",
+            "Cargo Comisión Mensual",
         ],
         "pago_comercio_elec": [
-            "Pago comercio electrónico",
-            "Compra online",
-            "Pago e-commerce",
+            "Pago Comercio Electrónico",
+            "Compra Online",
+            "Pago E-Commerce",
         ],
     }
-    return random.choice(mapa.get(tipo, ["Transacción bancaria"]))
+    return random.choice(mapa.get(tipo, ["Transacción Bancaria"]))
+
+def _glosa_libro(tipo: str, num_factura: int | None = None) -> str:
+    """Glosas al estilo libro auxiliar ERP (internas, descriptivas)."""
+    proveedor = random.choice(PROVEEDORES)
+    empresa   = random.choice(EMPRESAS_EMPLEADORAS)
+    nombre    = random.choice(NOMBRES_CHILENOS)
+
+    if num_factura is None:
+        num_factura = random.randint(1000, 9999)
+
+    mapa = {
+        "tef_out":  [
+            f"Pago Factura {num_factura} {proveedor}",
+            f"Transferencia Proveedores {proveedor}",
+        ],
+        "tef_in":   [
+            f"Cobro Factura {num_factura} Cliente",
+            f"Ingreso TEF {nombre}",
+        ],
+        "pac":      [
+            f"Pago Automático Servicio Básico",
+            f"PAC Servicio Mensual",
+        ],
+        "deposito": [
+            "Depósito en Cuenta Corriente",
+            f"Ingreso Efectivo Caja",
+        ],
+        "giro_atm": [
+            "Retiro Efectivo ATM",
+            "Giro Caja Chica",
+        ],
+        "pago_luz":           [f"Pago Cuenta Luz Período"],
+        "pago_agua":          [f"Pago Cuenta Agua Período"],
+        "pago_gas":           [f"Pago Cuenta Gas Período"],
+        "pago_internet":      [f"Pago Servicio Internet Mensual"],
+        "pago_celular":       [f"Pago Plan Celular Corporativo"],
+        "contribuciones_tgr": ["Pago Contribuciones Período"],
+        "compra_pos":         [
+            f"Gasto Operacional POS",
+            f"Compra Insumos Operacionales",
+        ],
+        "sueldo": [
+            f"Centralización Remuneraciones Mes {empresa}",
+            f"Pago Nómina {empresa}",
+        ],
+        "honorarios": [
+            f"Pago Boleta Honorarios {nombre}",
+            f"Honorarios Neto Factura {num_factura}",
+        ],
+        "comision_banco": [
+            "Gasto Financiero Comisión Bancaria",
+            "Cargo Comisión Mantenimiento Cuenta",
+        ],
+        "pago_comercio_elec": [
+            f"Compra Insumos E-Commerce",
+            f"Gasto Plataforma Digital",
+        ],
+    }
+    return random.choice(mapa.get(tipo, ["Registro Contable"]))
 
 # ─── Generador base ───────────────────────────────────────────────────────────
 
 def generar_transacciones_base(n: int) -> pd.DataFrame:
     """Genera n transacciones limpias ordenadas por fecha."""
-    tipos = list(TIPOS_OPERACION.keys())
-    pesos = list(TIPOS_OPERACION.values())
+    tipos  = list(TIPOS_OPERACION.keys())
+    pesos  = list(TIPOS_OPERACION.values())
 
     rows = []
-    for _ in range(n):
+    for i in range(n):
         tipo  = random.choices(tipos, weights=pesos)[0]
         fecha = _fecha_aleatoria()
         monto = _monto_aleatorio(tipo)
+        rut   = _rut_aleatorio(formato=0)   # formato canónico: con puntos y guión
+
         rows.append({
-            "fecha":      fecha,
-            "tipo":       tipo,
-            "descripcion": _descripcion(tipo),
-            "monto":      monto,
-            "referencia": _referencia(),
-            "banco":      random.choice(BANCOS),
-            "codigo":     _codigo_transaccion(tipo),
+            "idx":          i,
+            "fecha":        fecha,
+            "tipo":         tipo,
+            "glosa_cartola": _glosa_cartola(tipo),
+            "glosa_libro":   _glosa_libro(tipo, num_factura=random.randint(1000, 9999)),
+            "monto":        monto,
+            "rut":          rut,
+            "referencia":   _referencia(),
+            "banco":        random.choice(BANCOS),
+            "codigo":       _codigo_transaccion(tipo),
+            "num_comprobante": _numero_comprobante(tipo, i + 1),
         })
 
     df = pd.DataFrame(rows).sort_values("fecha").reset_index(drop=True)
     return df
 
-# ─── Construcción de Cartola Personal ─────────────────────────────────────────
+# ─── Construcción de Cartola Bancaria ─────────────────────────────────────────
 
 def construir_cartola(df_base: pd.DataFrame, saldo_inicial: int) -> pd.DataFrame:
-    """Transforma el DataFrame base en formato Cartola Personal."""
     es_cargo = df_base["tipo"].isin([
-        "transferencia_out", "retiro", "compra_pos",
+        "tef_out", "giro_atm", "compra_pos", "pac",
         "pago_luz", "pago_agua", "pago_gas",
         "pago_internet", "pago_celular", "pago_comercio_elec",
+        "contribuciones_tgr", "comision_banco",
     ])
 
-    cargos  = df_base["monto"].where(es_cargo,  0)
-    abonos  = df_base["monto"].where(~es_cargo, 0)
-    saldos  = saldo_inicial + (abonos - cargos).cumsum()
+    cargos = df_base["monto"].where(es_cargo,  0)
+    abonos = df_base["monto"].where(~es_cargo, 0)
+    saldos = saldo_inicial + (abonos - cargos).cumsum()
+
+    # Fecha Valor: depósitos con cheque tienen desfase de 24-48 hrs
+    fecha_valor = df_base["fecha"].copy()
+    mask_cheque = df_base["tipo"] == "deposito"
+    fecha_valor[mask_cheque] = df_base.loc[mask_cheque, "fecha"] + pd.to_timedelta(
+        rng.integers(1, 3, size=mask_cheque.sum()), unit="D"
+    )
 
     cartola = pd.DataFrame({
-        "Fecha Operación":      df_base["fecha"].dt.strftime("%Y-%m-%d"),
-        "Descripción Operación": df_base["descripcion"],
-        "Cargo (CLP)":          cargos.where(es_cargo),
-        "Abono (CLP)":          abonos.where(~es_cargo),
-        "Saldo Disponible":     saldos.astype(int),
-        "Referencia Interna":   df_base["referencia"],
-        "Número Cheque":        None,  # solo aplica ocasionalmente
-        "Banco/Institución":    df_base["banco"],
+        "Fecha Operación":   df_base["fecha"].dt.strftime("%Y-%m-%d"),
+        "Fecha Valor":       fecha_valor.dt.strftime("%Y-%m-%d"),
+        "Glosa":             df_base["glosa_cartola"],
+        "RUT Origen/Destino": df_base["rut"],
+        "Cargos (CLP)":      cargos.where(es_cargo),
+        "Abonos (CLP)":      abonos.where(~es_cargo),
+        "Saldo Disponible":  saldos.astype(int),
+        "Nº Documento":      df_base["referencia"],
+        "Banco/Institución": df_base["banco"],
     })
     return cartola
 
-# ─── Construcción de Libro del Banco ─────────────────────────────────────────
+# ─── Construcción de Libro Auxiliar ──────────────────────────────────────────
 
 def construir_libro(df_base: pd.DataFrame, saldo_inicial: int) -> pd.DataFrame:
-    """Transforma el DataFrame base en formato Libro del Banco."""
     es_debito = df_base["tipo"].isin([
-        "transferencia_out", "retiro", "compra_pos",
+        "tef_out", "giro_atm", "compra_pos", "pac",
         "pago_luz", "pago_agua", "pago_gas",
         "pago_internet", "pago_celular", "pago_comercio_elec",
+        "contribuciones_tgr", "comision_banco",
     ])
 
-    debitos  = df_base["monto"].where(es_debito,  0)
-    creditos = df_base["monto"].where(~es_debito, 0)
-    balance  = saldo_inicial + (creditos - debitos).cumsum()
-
-    fecha_contable = df_base["fecha"].dt.strftime("%Y-%m-%d")
-    fecha_valor    = (df_base["fecha"] + pd.to_timedelta(
-        rng.integers(0, 2, size=len(df_base)), unit="D"
-    )).dt.strftime("%Y-%m-%d")
+    debe   = df_base["monto"].where(es_debito,  0)
+    haber  = df_base["monto"].where(~es_debito, 0)
+    saldo  = saldo_inicial + (haber - debe).cumsum()
 
     libro = pd.DataFrame({
-        "Fecha Contable":    fecha_contable,
-        "Fecha Valor":       fecha_valor,
-        "Descripción":       df_base["descripcion"],
-        "Monto Débito":      debitos.where(es_debito),
-        "Monto Crédito":     creditos.where(~es_debito),
-        "Balance Corriente": balance.astype(int),
+        "Fecha Contable":   df_base["fecha"].dt.strftime("%Y-%m-%d"),
+        "Nº Comprobante":   df_base["num_comprobante"],
+        "RUT Auxiliar":     df_base["rut"],
+        "Glosa Contable":   df_base["glosa_libro"],
+        "Debe (CLP)":       debe.where(es_debito),
+        "Haber (CLP)":      haber.where(~es_debito),
+        "Saldo":            saldo.astype(int),
         "Código Transacción": df_base["codigo"],
-        "Número Referencia": df_base["referencia"],
+        "Nº Referencia":    df_base["referencia"],
     })
     return libro
 
-# ─── Aplicadores de errores ───────────────────────────────────────────────────
+# ─── Utilidades de error ──────────────────────────────────────────────────────
 
 def _variar_descripcion(desc: str) -> str:
-    """Aplica variaciones de formato: mayúsculas, espacios, acentos."""
     variaciones = [
         lambda s: s.upper(),
         lambda s: s.lower(),
@@ -211,128 +378,237 @@ def _variar_descripcion(desc: str) -> str:
         lambda s: s.replace("á","a").replace("é","e").replace("í","i")
                    .replace("ó","o").replace("ú","u").replace("ñ","n"),
         lambda s: s.replace("Transferencia", "TRANSFERENCIA")
-                   .replace("Pago", "PAGO")
-                   .replace("Compra", "COMPRA"),
+                   .replace("Pago", "PAGO"),
         lambda s: s.replace("/", "-"),
-        lambda s: s.replace(" ", "  "),     # doble espacio
+        lambda s: s.replace(" ", "  "),
     ]
     return random.choice(variaciones)(desc)
 
 def _truncar_referencia(ref: str) -> str:
-    """Referencia parcial o con caracteres faltantes."""
     corte = random.randint(4, 8)
     return ref[:corte] + random.choice(["", "X", "??"])
 
+def _variar_rut(rut_canónico: str) -> str:
+    """Cambia el formato del RUT (quita puntos, quita guión, etc.)."""
+    # Extraer número y dv del formato canónico: 12.345.678-9
+    try:
+        partes  = rut_canónico.replace(".", "").split("-")
+        numero  = int(partes[0])
+        dv      = partes[1]
+        formato = random.randint(1, 2)   # 0 ya es el canónico
+        return _formatear_rut(numero, dv, formato)
+    except Exception:
+        return rut_canónico
+
+def _transponer_digitos(monto: float) -> float:
+    """Intercambia dos dígitos adyacentes del monto (error de digitación)."""
+    s = str(int(monto))
+    if len(s) < 2:
+        return monto
+    i = random.randint(0, len(s) - 2)
+    lista = list(s)
+    lista[i], lista[i+1] = lista[i+1], lista[i]
+    return float("".join(lista))
+
+def _variar_monto_con_cap(monto: float) -> float:
+    """
+    Variación ±1.5% con techo de $5.000.
+    Si la diferencia supera el cap → error de digitación (transposición).
+    """
+    if pd.isna(monto) or monto == 0:
+        return monto
+    pct = ERROR_RATES["variacion_monto_pct"]
+    cap = ERROR_RATES["variacion_monto_cap"]
+    diferencia = monto * random.uniform(-pct, pct)
+    if abs(diferencia) > cap:
+        # Supera el cap → simular error de digitación
+        return _transponer_digitos(monto)
+    return round(monto + diferencia, -2)   # redondeo a centenas CLP
+
+# ─── Aplicadores de errores — Cartola ─────────────────────────────────────────
+
 def aplicar_errores_cartola(cartola: pd.DataFrame) -> pd.DataFrame:
-    """Aplica la estrategia completa de errores a la cartola."""
     df = cartola.copy()
     n  = len(df)
 
-    # — Básico 1: Desfase de fechas ±1-3 días —
+    # ── Nivel 1: Desfase de fechas ±1-3 días (30% filas) ──
     min_d, max_d = ERROR_RATES["desfase_dias"]
-    idx_desfase = rng.choice(n, size=int(n * 0.30), replace=False)
+    idx_desfase  = rng.choice(n, size=int(n * 0.30), replace=False)
     for i in idx_desfase:
         fecha = pd.to_datetime(df.at[i, "Fecha Operación"])
         delta = random.randint(min_d, max_d) * random.choice([-1, 1])
         df.at[i, "Fecha Operación"] = (fecha + timedelta(days=delta)).strftime("%Y-%m-%d")
 
-    # — Básico 2: Referencias incompletas —
+    # ── Nivel 1: Cut-off de mes (fechas al 30/31 → 01/02 del siguiente) ──
+    for i in range(n):
+        fecha = pd.to_datetime(df.at[i, "Fecha Operación"])
+        _, ultimo = monthrange(fecha.year, fecha.month)
+        if fecha.day >= ultimo - 1:   # últimos 2 días del mes
+            if random.random() < 0.40:   # 40% de esas fechas se desplazan
+                nueva = _fecha_cutoff(fecha)
+                df.at[i, "Fecha Operación"] = nueva.strftime("%Y-%m-%d")
+
+    # ── Nivel 1: RUT con formato variable ──
+    idx_rut = rng.choice(n, size=int(n * 0.40), replace=False)
+    for i in idx_rut:
+        df.at[i, "RUT Origen/Destino"] = _variar_rut(str(df.at[i, "RUT Origen/Destino"]))
+
+    # ── Nivel 1: Referencias incompletas (10% filas) ──
     idx_ref = rng.choice(n, size=int(n * 0.10), replace=False)
     for i in idx_ref:
-        df.at[i, "Referencia Interna"] = _truncar_referencia(str(df.at[i, "Referencia Interna"]))
+        df.at[i, "Nº Documento"] = _truncar_referencia(str(df.at[i, "Nº Documento"]))
 
-    # — Básico 3: Descripciones truncadas —
+    # ── Nivel 1: Glosas truncadas (5% filas) ──
     idx_trunc = rng.choice(n, size=int(n * 0.05), replace=False)
     for i in idx_trunc:
-        desc = str(df.at[i, "Descripción Operación"])
-        df.at[i, "Descripción Operación"] = desc[:max(5, len(desc)//2)] + "..."
+        desc = str(df.at[i, "Glosa"])
+        df.at[i, "Glosa"] = desc[:max(5, len(desc)//2)] + "..."
 
-    # — Intermedio 1: Duplicados (~2.5%) —
-    n_dup = max(1, int(n * ERROR_RATES["duplicados"]))
-    idx_dup = rng.choice(n, size=n_dup, replace=False)
+    # ── Nivel 2: Duplicados (~2.5%) ──
+    n_dup    = max(1, int(n * ERROR_RATES["duplicados"]))
+    idx_dup  = rng.choice(n, size=n_dup, replace=False)
     duplicados = df.iloc[idx_dup].copy()
     df = pd.concat([df, duplicados], ignore_index=True)
 
-    # — Intermedio 2: Campos vacíos (~5%) —
-    cols_vaciables = ["Descripción Operación", "Banco/Institución", "Número Cheque"]
-    for col in cols_vaciables:
+    # ── Nivel 2: Campos vacíos (~5%) ──
+    for col in ["Glosa", "Banco/Institución"]:
         if col in df.columns:
             idx_empty = rng.choice(len(df), size=int(len(df) * ERROR_RATES["campos_vacios"]), replace=False)
             df.loc[idx_empty, col] = ""
 
-    # — Intermedio 3: Variación de formato en descripciones —
+    # ── Nivel 2: Variación de formato descripciones (20% filas) ──
     idx_fmt = rng.choice(len(df), size=int(len(df) * 0.20), replace=False)
     for i in idx_fmt:
-        df.at[i, "Descripción Operación"] = _variar_descripcion(
-            str(df.at[i, "Descripción Operación"])
-        )
+        df.at[i, "Glosa"] = _variar_descripcion(str(df.at[i, "Glosa"]))
 
-    # — Completo 1: Valores NULL (~3%) —
-    cols_null = ["Cargo (CLP)", "Abono (CLP)", "Saldo Disponible"]
-    for col in cols_null:
+    # ── Nivel 3: NULL en montos (~3%) ──
+    for col in ["Cargos (CLP)", "Abonos (CLP)", "Saldo Disponible"]:
         if col in df.columns:
             idx_null = rng.choice(len(df), size=int(len(df) * ERROR_RATES["valores_null"]), replace=False)
             df.loc[idx_null, col] = np.nan
 
-    # — Completo 2: Reordenar aleatoriamente —
+    # ── Nivel 3: NULL en Nº Documento (~3%) ──
+    idx_null_ref = rng.choice(len(df), size=int(len(df) * ERROR_RATES["valores_null"]), replace=False)
+    df.loc[idx_null_ref, "Nº Documento"] = np.nan
+
+    # ── Nivel 3: Reordenamiento aleatorio ──
     df = df.sample(frac=1, random_state=99).reset_index(drop=True)
 
     return df
 
+# ─── Aplicadores de errores — Libro Auxiliar ──────────────────────────────────
+
 def aplicar_errores_libro(libro: pd.DataFrame) -> pd.DataFrame:
-    """Aplica la estrategia completa de errores al libro del banco."""
     df = libro.copy()
     n  = len(df)
 
-    # — Básico 1: Variación de montos ±2% —
-    variacion = ERROR_RATES["variacion_monto"]
+    # ── Nivel 1: Glosas genéricas vs. específicas ya diferenciadas en construcción ──
+
+    # ── Nivel 1: RUT con formato variable (inconsistente vs cartola) ──
+    idx_rut = rng.choice(n, size=int(n * 0.50), replace=False)
+    for i in idx_rut:
+        df.at[i, "RUT Auxiliar"] = _variar_rut(str(df.at[i, "RUT Auxiliar"]))
+
+    # ── Nivel 1: Variación de mayúsculas y acentos en glosas (20%) ──
+    idx_fmt = rng.choice(n, size=int(n * 0.20), replace=False)
+    for i in idx_fmt:
+        df.at[i, "Glosa Contable"] = _variar_descripcion(str(df.at[i, "Glosa Contable"]))
+
+    # ── Nivel 2: Variación de montos ±1.5% con cap $5.000 (15% filas) ──
     idx_monto = rng.choice(n, size=int(n * 0.15), replace=False)
     for i in idx_monto:
-        for col in ["Monto Débito", "Monto Crédito"]:
-            if pd.notna(df.at[i, col]) and df.at[i, col] != 0:
-                factor = 1 + random.uniform(-variacion, variacion)
-                df.at[i, col] = round(df.at[i, col] * factor, -2)  # redondeo a centenas
+        for col in ["Debe (CLP)", "Haber (CLP)"]:
+            val = df.at[i, col]
+            if pd.notna(val) and val != 0:
+                df.at[i, col] = _variar_monto_con_cap(float(val))
 
-    # — Básico 2: Referencias incompletas —
+    # ── Nivel 2: Honorarios neto vs bruto (registra valor neto, cartola tiene bruto) ──
+    # Identificar filas de honorarios por el código HON
+    idx_hon = df.index[df["Código Transacción"].str.startswith("HON", na=False)].tolist()
+    for i in idx_hon:
+        col = "Haber (CLP)"
+        val = df.at[i, col]
+        if pd.notna(val) and val > 0:
+            # Libro registra el neto (bruto × (1 - 13.75%))
+            df.at[i, col] = round(val * (1 - RETENCION_HONORARIOS), -2)
+
+    # ── Nivel 2: Cut-off de mes en Fecha Contable ──
+    for i in range(n):
+        fecha = pd.to_datetime(df.at[i, "Fecha Contable"])
+        _, ultimo = monthrange(fecha.year, fecha.month)
+        if fecha.day >= ultimo - 1:
+            if random.random() < 0.35:
+                nueva = _fecha_cutoff(fecha)
+                df.at[i, "Fecha Contable"] = nueva.strftime("%Y-%m-%d")
+
+    # ── Nivel 2: Referencias incompletas (8% filas) ──
     idx_ref = rng.choice(n, size=int(n * 0.08), replace=False)
     for i in idx_ref:
-        df.at[i, "Número Referencia"] = _truncar_referencia(str(df.at[i, "Número Referencia"]))
+        df.at[i, "Nº Referencia"] = _truncar_referencia(str(df.at[i, "Nº Referencia"]))
 
-    # — Básico 3: Descripciones truncadas —
-    idx_trunc = rng.choice(n, size=int(n * 0.04), replace=False)
-    for i in idx_trunc:
-        desc = str(df.at[i, "Descripción"])
-        df.at[i, "Descripción"] = desc[:max(5, len(desc)//2)] + "..."
+    # ── Nivel 2: NULL en Nº Referencia (~3%) — fuerza matching por monto+fecha ──
+    idx_null_ref = rng.choice(n, size=int(n * ERROR_RATES["valores_null"]), replace=False)
+    df.loc[idx_null_ref, "Nº Referencia"] = np.nan
 
-    # — Intermedio 1: Duplicados —
-    n_dup = max(1, int(n * ERROR_RATES["duplicados"]))
-    idx_dup = rng.choice(n, size=n_dup, replace=False)
-    duplicados = df.iloc[idx_dup].copy()
-    df = pd.concat([df, duplicados], ignore_index=True)
+    # ── Nivel 3: Many-to-One ──
+    # Un depósito en cartola = suma de N registros individuales en libro
+    # Se crean grupos de 3-4 filas cuya suma equivale a una sola transacción
+    n_grupos = ERROR_RATES["many_to_one_grupos"]
+    idx_many = rng.choice(n, size=n_grupos, replace=False)
+    filas_many_to_one = []
+    for i in idx_many:
+        fila_base = df.iloc[i].copy()
+        monto_total = fila_base["Haber (CLP)"] if pd.notna(fila_base["Haber (CLP)"]) else fila_base["Debe (CLP)"]
+        if pd.isna(monto_total) or monto_total == 0:
+            continue
+        n_partes = random.randint(3, 4)
+        # Dividir el monto en partes no iguales
+        cortes = sorted(rng.integers(1, int(monto_total), size=n_partes - 1).tolist())
+        partes = [cortes[0]] + [cortes[k] - cortes[k-1] for k in range(1, len(cortes))] + [int(monto_total) - cortes[-1]]
+        for p, parte in enumerate(partes):
+            nueva_fila = fila_base.copy()
+            num_factura = random.randint(4000, 9999)
+            nueva_fila["Glosa Contable"] = f"Pago Factura {num_factura} {random.choice(['Proveedor A', 'Proveedor B', 'Proveedor C'])}"
+            nueva_fila["Nº Comprobante"] = fila_base["Nº Comprobante"] + f"-{p+1}"
+            if pd.notna(fila_base["Haber (CLP)"]):
+                nueva_fila["Haber (CLP)"] = parte
+            else:
+                nueva_fila["Debe (CLP)"] = parte
+            filas_many_to_one.append(nueva_fila)
+        # Eliminar la fila original del grupo (el depósito consolidado pasa a ser la suma)
+        df = df.drop(index=i)
 
-    # — Intermedio 2: Campos vacíos —
-    cols_vaciables = ["Descripción", "Código Transacción"]
-    for col in cols_vaciables:
-        idx_empty = rng.choice(len(df), size=int(len(df) * ERROR_RATES["campos_vacios"]), replace=False)
-        df.loc[idx_empty, col] = ""
+    if filas_many_to_one:
+        df = pd.concat([df, pd.DataFrame(filas_many_to_one)], ignore_index=True)
 
-    # — Intermedio 3: Variación de formato —
-    idx_fmt = rng.choice(len(df), size=int(len(df) * 0.20), replace=False)
-    for i in idx_fmt:
-        df.at[i, "Descripción"] = _variar_descripcion(str(df.at[i, "Descripción"]))
+    # ── Nivel 3: Registros duplicados de comisión (~2.5%) ──
+    idx_com = df.index[df["Código Transacción"].str.startswith("COM", na=False)].tolist()
+    if idx_com:
+        n_dup_com = max(1, int(len(idx_com) * 0.30))
+        idx_dup   = random.sample(idx_com, min(n_dup_com, len(idx_com)))
+        duplicados_com = df.iloc[idx_dup].copy()
+        df = pd.concat([df, duplicados_com], ignore_index=True)
 
-    # — Completo 1: NULL en montos —
-    for col in ["Monto Débito", "Monto Crédito", "Balance Corriente"]:
-        idx_null = rng.choice(len(df), size=int(len(df) * ERROR_RATES["valores_null"]), replace=False)
-        df.loc[idx_null, col] = np.nan
+    # ── Nivel 3: Campos vacíos (~5%) ──
+    for col in ["Glosa Contable", "Código Transacción"]:
+        if col in df.columns:
+            idx_empty = rng.choice(len(df), size=int(len(df) * ERROR_RATES["campos_vacios"]), replace=False)
+            df.loc[idx_empty, col] = ""
 
-    # — Completo 2: Eliminar 1-2 registros —
+    # ── Nivel 3: NULL en montos (~3%) ──
+    for col in ["Debe (CLP)", "Haber (CLP)", "Saldo"]:
+        if col in df.columns:
+            idx_null = rng.choice(len(df), size=int(len(df) * ERROR_RATES["valores_null"]), replace=False)
+            df.loc[idx_null, col] = np.nan
+
+    # ── Nivel 3: Eliminar 1-2 registros (cheques girados y no cobrados) ──
     min_f, max_f = ERROR_RATES["registros_faltantes"]
-    n_faltantes = random.randint(min_f, max_f)
-    idx_eliminar = rng.choice(len(df), size=n_faltantes, replace=False)
-    df = df.drop(index=idx_eliminar).reset_index(drop=True)
+    n_faltantes  = random.randint(min_f, max_f)
+    if len(df) > n_faltantes:
+        idx_eliminar = rng.choice(len(df), size=n_faltantes, replace=False)
+        df = df.drop(index=idx_eliminar).reset_index(drop=True)
 
-    # — Completo 3: Reordenar aleatoriamente —
+    # ── Nivel 3: Reordenamiento aleatorio ──
     df = df.sample(frac=1, random_state=77).reset_index(drop=True)
 
     return df
