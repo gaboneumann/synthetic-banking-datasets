@@ -1,0 +1,45 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.flakes/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# --- Entornos Virtuales ---
+# Es crítico no subir la carpeta venv al repo
+venv/
+env/
+ENV/
+.env
+.venv
+
+# --- VS Code ---
+.vscode/
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+
+# --- Datos y Outputs (Específico de tu proyecto) ---
+# Ignoramos los archivos Excel generados para no ensuciar el git con binarios
+sintetic_data1.py/
+data/output/
+steps_envoirement_develpment.md
+
+# --- Sistema Operativo ---
+.DS_Store
+Thumbs.db
