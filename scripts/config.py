@@ -1,5 +1,6 @@
 """
 config.py — Configuración y constantes del proyecto.
+Versión 2.0 — Nomenclatura profesional bancaria chilena.
 """
 from pathlib import Path
 
@@ -16,11 +17,11 @@ FECHA_INICIO = "2024-01-01"
 FECHA_FIN    = "2024-12-31"
 
 # ─── Montos CLP ───────────────────────────────────────────────────────────────
-MONTO_MIN = 50_000
-MONTO_MAX = 10_000_000
+MONTO_MIN = 5_000          # comisiones bancarias
+MONTO_MAX = 50_000_000     # pagos de capital
 
 # Saldo inicial de la cuenta
-SALDO_INICIAL = 5_000_000
+SALDO_INICIAL = 10_000_000
 
 # ─── Bancos chilenos ──────────────────────────────────────────────────────────
 BANCOS = [
@@ -28,6 +29,7 @@ BANCOS = [
     "Banco Santander",
     "BancoEstado",
     "Banco BCI",
+    "Scotiabank",
     "Banco Falabella",
     "Banco Ripley",
     "Banco Itaú",
@@ -56,6 +58,20 @@ EMPRESAS_EMPLEADORAS = [
     "Colbún S.A.", "Sodimac", "Arauco S.A.", "Ripley Corp",
 ]
 
+# ─── Proveedores para el libro auxiliar ──────────────────────────────────────
+PROVEEDORES = [
+    "Proveedor Insumos Norte S.A.",
+    "Servicios Corporativos Ltda.",
+    "Comercial del Pacífico SpA",
+    "Importadora Sur S.A.",
+    "Consultora Andina Ltda.",
+    "Distribuidora Central S.A.",
+    "Mantención Industrial SpA",
+    "Logística Transporte S.A.",
+    "Seguridad y Vigilancia Ltda.",
+    "Cleaning Services SpA",
+]
+
 # ─── Nombres chilenos para transferencias ─────────────────────────────────────
 NOMBRES_CHILENOS = [
     "Juan Pérez", "María González", "Carlos Muñoz", "Ana Rodríguez",
@@ -66,32 +82,45 @@ NOMBRES_CHILENOS = [
 ]
 
 # ─── Distribución de tipos de operación ──────────────────────────────────────
-# (tipo, peso_relativo)
 TIPOS_OPERACION = {
-    "transferencia_out": 0.22,
-    "transferencia_in":  0.18,
-    "deposito":          0.08,
-    "retiro":            0.07,
-    "pago_luz":          0.05,
-    "pago_agua":         0.04,
-    "pago_gas":          0.03,
-    "pago_internet":     0.05,
-    "pago_celular":      0.04,
-    "compra_pos":        0.16,
-    "sueldo":            0.05,
-    "pago_comercio_elec":0.03,
+    "tef_out":            0.20,   # TEF enviada
+    "tef_in":             0.16,   # TEF recibida
+    "pac":                0.06,   # PAC (Pago Automático de Cuentas)
+    "deposito":           0.07,   # Depósito efectivo/cheque
+    "giro_atm":           0.07,   # Giro cajero automático
+    "pago_luz":           0.05,
+    "pago_agua":          0.03,
+    "pago_gas":           0.03,
+    "pago_internet":      0.04,
+    "pago_celular":       0.04,
+    "contribuciones_tgr": 0.02,   # Pago contribuciones TGR
+    "compra_pos":         0.13,   # Compra punto de venta
+    "sueldo":             0.04,
+    "honorarios":         0.03,   # Boleta de honorarios (con retención)
+    "comision_banco":     0.02,   # Cobro comisión mantenimiento
+    "pago_comercio_elec": 0.01,
 }
 
 # ─── Tasas de error ───────────────────────────────────────────────────────────
 ERROR_RATES = {
-    "desfase_dias":       (1, 3),    # min/max días de desfase
-    "variacion_monto":    0.02,      # ±2%
-    "duplicados":         0.025,     # 2.5% de transacciones duplicadas
-    "campos_vacios":      0.05,      # 5% de campos vacíos
-    "valores_null":       0.03,      # 3% NULL completo
-    "registros_faltantes":(1, 2),    # 1-2 registros ausentes
+    # Nivel 1
+    "desfase_dias":        (1, 3),    # min/max días de desfase general
+    "cutoff_dias":         (1, 2),    # días que cruzan fin de mes
+    "variacion_monto_pct": 0.015,     # ±1.5%
+    "variacion_monto_cap": 5_000,     # techo absoluto de diferencia (si supera → error digitación)
+    "rut_formatos":        3,         # número de formatos de RUT posibles
+    # Nivel 2
+    "duplicados":          0.025,     # 2.5%
+    "campos_vacios":       0.05,      # 5%
+    "valores_null":        0.03,      # 3%
+    # Nivel 3
+    "registros_faltantes": (1, 2),    # cheques no cobrados: 1-2 sin correlato en cartola
+    "many_to_one_grupos":  3,         # número de grupos many-to-one a generar
 }
 
+# ─── Retención honorarios ─────────────────────────────────────────────────────
+RETENCION_HONORARIOS = 0.1375       # 13.75% retención boleta honorarios
+
 # ─── Archivos de salida ───────────────────────────────────────────────────────
-ARCHIVO_CARTOLA = OUTPUT_DIR / "cartola_personal.xlsx"
-ARCHIVO_LIBRO   = OUTPUT_DIR / "libro_banco.xlsx"
+ARCHIVO_CARTOLA = OUTPUT_DIR / "cartola_bancaria.xlsx"
+ARCHIVO_LIBRO   = OUTPUT_DIR / "libro_auxiliar.xlsx"
