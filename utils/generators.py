@@ -17,7 +17,7 @@ from scripts.config import (
     EMPRESAS_INET, EMPRESAS_CEL, TIENDAS_POS, EMPRESAS_EMPLEADORAS,
     NOMBRES_CHILENOS, PROVEEDORES, TIPOS_OPERACION,
     MONTO_MIN, MONTO_MAX, FECHA_INICIO, FECHA_FIN,
-    ERROR_RATES, RETENCION_HONORARIOS,
+    ERROR_RATES, RETENCION_HONORARIOS, POOL_RUT_SIZE
 )
 
 rng = np.random.default_rng(42)
@@ -54,7 +54,7 @@ def _formatear_rut(numero: int, dv: str, formato: int) -> str:
     elif formato == 1:
         return f"{numero}-{dv}"
     else:
-        return f"{numero}{dv}"
+        return f"{numero}" 
 
 def _rut_aleatorio(formato: int | None = None) -> str:
     numero, dv = _generar_rut_base()
@@ -277,29 +277,36 @@ def _glosa_libro(tipo: str, num_factura: int | None = None) -> str:
 
 # ─── Generador base ───────────────────────────────────────────────────────────
 
+# REEMPLAZAR la función completa con esto:
+
+
+
+
 def generar_transacciones_base(n: int) -> pd.DataFrame:
-    """Genera n transacciones limpias ordenadas por fecha."""
     tipos  = list(TIPOS_OPERACION.keys())
     pesos  = list(TIPOS_OPERACION.values())
+    pool   = [_generar_rut_base() for _ in range(POOL_RUT_SIZE)]  # pool compartido
 
     rows = []
     for i in range(n):
         tipo  = random.choices(tipos, weights=pesos)[0]
         fecha = _fecha_aleatoria()
         monto = _monto_aleatorio(tipo)
-        rut   = _rut_aleatorio(formato=0)   # formato canónico: con puntos y guión
+
+        numero, dv = random.choice(pool)
+        rut = _formatear_rut(numero, dv, formato=0)
 
         rows.append({
-            "idx":          i,
-            "fecha":        fecha,
-            "tipo":         tipo,
-            "glosa_cartola": _glosa_cartola(tipo),
-            "glosa_libro":   _glosa_libro(tipo, num_factura=random.randint(1000, 9999)),
-            "monto":        monto,
-            "rut":          rut,
-            "referencia":   _referencia(),
-            "banco":        random.choice(BANCOS),
-            "codigo":       _codigo_transaccion(tipo),
+            "idx":             i,
+            "fecha":           fecha,
+            "tipo":            tipo,
+            "glosa_cartola":   _glosa_cartola(tipo),
+            "glosa_libro":     _glosa_libro(tipo, num_factura=random.randint(1000, 9999)),
+            "monto":           monto,
+            "rut":             rut,
+            "referencia":      _referencia(),
+            "banco":           random.choice(BANCOS),
+            "codigo":          _codigo_transaccion(tipo),
             "num_comprobante": _numero_comprobante(tipo, i + 1),
         })
 
@@ -389,16 +396,23 @@ def _truncar_referencia(ref: str) -> str:
     return ref[:corte] + random.choice(["", "X", "??"])
 
 def _variar_rut(rut_canónico: str) -> str:
-    """Cambia el formato del RUT (quita puntos, quita guión, etc.)."""
-    # Extraer número y dv del formato canónico: 12.345.678-9
     try:
         partes  = rut_canónico.replace(".", "").split("-")
         numero  = int(partes[0])
         dv      = partes[1]
-        formato = random.randint(1, 2)   # 0 ya es el canónico
+        formato = random.randint(1, 2)
         return _formatear_rut(numero, dv, formato)
     except Exception:
         return rut_canónico
+
+def _formatear_rut(numero: int, dv: str, formato: int) -> str:
+    if formato == 0:
+        n = f"{numero:,}".replace(",", ".")
+        return f"{n}-{dv}"
+    elif formato == 1:
+        return f"{numero}-{dv}"
+    else:
+        return f"{numero}"    # ← CAMBIO: solo cuerpo sin DV ni guión
 
 def _transponer_digitos(monto: float) -> float:
     """Intercambia dos dígitos adyacentes del monto (error de digitación)."""

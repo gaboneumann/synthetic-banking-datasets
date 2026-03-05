@@ -11,6 +11,7 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # ─── Volumen ──────────────────────────────────────────────────────────────────
 N_TRANSACCIONES = 1000
+POOL_RUT_SIZE = 300
 
 # ─── Rango de fechas (año 2024) ───────────────────────────────────────────────
 FECHA_INICIO = "2024-01-01"
