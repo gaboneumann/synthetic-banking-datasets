@@ -40,6 +40,14 @@ sintetic_data1.py/
 data/output/
 steps_envoirement_develpment.md
 
+# --- Datos y Outputs (Específico de tu proyecto) ---
+# Ignoramos los archivos Excel generados para no ensuciar el git con binarios
+sintetic_data1.py/
+data/output/
+steps_envoirement_develpment.md
+claude_context_snapshot_datos_sinteticos.md
+cline_context_snapshot.md
+
 # --- Sistema Operativo ---
 .DS_Store
 Thumbs.db
