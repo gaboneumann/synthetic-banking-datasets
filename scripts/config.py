@@ -10,7 +10,7 @@ OUTPUT_DIR = BASE_DIR / "data" / "output"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # ─── Volumen ──────────────────────────────────────────────────────────────────
-N_TRANSACCIONES = 5000
+N_TRANSACCIONES = 50
 POOL_RUT_SIZE = 300
 
 # ─── Rango de fechas (año 2024) ───────────────────────────────────────────────
@@ -20,6 +20,41 @@ FECHA_FIN    = "2024-12-31"
 # ─── Montos CLP ───────────────────────────────────────────────────────────────
 MONTO_MIN = 5_000          # comisiones bancarias
 MONTO_MAX = 50_000_000     # pagos de capital
+
+# ─── Rangos de Montos por Tipo de Transacción (Distribución Lognormal) ────────
+RANGOS_MONTO = {
+    "grupo_a": {  # Servicios básicos: luz, agua, gas, internet, celular, PAC
+        "min": 15_000,
+        "max": 200_000,
+        "tipos": ["pago_luz", "pago_agua", "pago_gas", "pago_internet", "pago_celular", "pac"],
+        "mu_ln": 10.7,  # ln(47_000 ~mediana)
+        "sigma_ln": 0.9,
+    },
+    "grupo_b": {  # Compras operacionales: POS, e-commerce, contribuciones, giro ATM
+        "min": 100_000,
+        "max": 2_000_000,
+        "tipos": ["compra_pos", "pago_comercio_elec", "contribuciones_tgr", "giro_atm"],
+        "mu_ln": 13.0,  # ln(440_000 ~mediana)
+        "sigma_ln": 0.95,
+    },
+    "grupo_c": {  # Transferencias/cobros: TEF, depósito, sueldo, honorarios
+        "min": 500_000,
+        "max": 5_000_000,
+        "tipos": ["tef_out", "tef_in", "deposito", "sueldo", "honorarios"],
+        "mu_ln": 13.8,  # ln(1_000_000 ~mediana)
+        "sigma_ln": 1.0,
+    },
+}
+
+# ─── Estrategia de Coincidencia de Montos (Cartola vs Libro) ──────────────────
+PROB_MONTO_MATCH = 0.85          # 85% de filas coinciden (con tolerancia ±5%)
+TOLERANCIA_MONTO_MATCH = 0.05    # ±5% de tolerancia en filas que coinciden
+PROB_DIVERGENT = 0.12            # 12% de filas con divergencia de montos/errores
+
+# ─── Inyección de Spikes de Montos Altos ──────────────────────────────────────
+MONTO_SPIKE_MIN = 10_000_000
+MONTO_SPIKE_MAX = 20_000_000
+N_TRANSACCIONES_SPIKE = 2  # Inyectar 2-3 transacciones con montos altos
 
 # Saldo inicial de la cuenta
 SALDO_INICIAL = 10_000_000
@@ -118,6 +153,17 @@ ERROR_RATES = {
     "registros_faltantes": (1, 2),    # cheques no cobrados: 1-2 sin correlato en cartola
     "many_to_one_grupos":  3,         # número de grupos many-to-one a generar
 }
+
+# ─── Partidas con Desfase de Días ─────────────────────────────────────────────
+# Porcentaje de datos con discrepancias de fechas entre cartola y libro
+PORCENTAJE_DATOS_CON_DESFASE = 0.50   # 50% de los datos
+# Rangos de días posibles (distribución aleatoria)
+RANGOS_DESFASE_DIAS = [
+    (0, 30),      # 0-30 días
+    (31, 60),     # 31-60 días
+    (61, 90),     # 61-90 días
+    (91, 120),    # 90+ días (máx 120 para evitar valores extremos)
+]
 
 # ─── Retención honorarios ─────────────────────────────────────────────────────
 RETENCION_HONORARIOS = 0.1375       # 13.75% retención boleta honorarios

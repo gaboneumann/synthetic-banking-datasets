@@ -25,6 +25,7 @@ from utils.generators import (
     generar_transacciones_base,
     construir_cartola,
     construir_libro,
+    aplicar_partidas_manuales_desfasadas,
     aplicar_errores_cartola,
     aplicar_errores_libro,
 )
@@ -137,6 +138,7 @@ def escribir_cartola(df: pd.DataFrame, ruta: Path):
     ws_err.sheet_view.showGridLines = False
     errores = [
         ("Nivel",  "Tipo de Error",                              "Alcance"),
+        ("MANUAL", "Desfase de fechas cartola vs libro (0-30, 31-60, 61-90, 90+ días)","50% filas"),
         ("N1",     "Desfase de fechas ±1-3 días",               "~30% filas"),
         ("N1",     "Cut-off de mes (30/31 → 01/02 siguiente)",   "Últimos 2 días de cada mes"),
         ("N1",     "RUT con formato variable",                   "~40% filas"),
@@ -203,6 +205,7 @@ def escribir_libro(df: pd.DataFrame, ruta: Path):
     ws_err.sheet_view.showGridLines = False
     errores = [
         ("Nivel",  "Tipo de Error",                                      "Alcance"),
+        ("MANUAL", "Desfase de fechas cartola vs libro (0-30, 31-60, 61-90, 90+ días)","50% filas"),
         ("N1",     "RUT con formato variable (vs cartola)",              "~50% filas"),
         ("N1",     "Glosas genéricas vs. específicas en cartola",        "Diseño estructural"),
         ("N1",     "Variación mayúsculas y acentos en glosas",           "~20% filas"),
@@ -241,7 +244,7 @@ def main():
     print("=" * 65)
 
     print(f"\n[1/4] Generando {N_TRANSACCIONES} transacciones base...")
-    df_base = generar_transacciones_base(N_TRANSACCIONES)
+    df_base, divergent_idx = generar_transacciones_base(N_TRANSACCIONES)
     print(f"      {len(df_base)} transacciones generadas ✓")
 
     print("\n[2/4] Construyendo estructuras limpias...")
@@ -249,9 +252,13 @@ def main():
     libro_limpio   = construir_libro(df_base, SALDO_INICIAL)
     print("      Cartola bancaria y libro auxiliar construidos ✓")
 
+    print("\n[2.5/4] Aplicando desfase de fechas (50% de los datos)...")
+    cartola_limpia, libro_limpio, idx_partidas_manuales = aplicar_partidas_manuales_desfasadas(cartola_limpia, libro_limpio)
+    print("      Desfase de fechas aplicado al 50% de los datos ✓")
+
     print("\n[3/4] Aplicando errores intencionales (Nivel 1 → 2 → 3)...")
-    cartola_con_errores = aplicar_errores_cartola(cartola_limpia)
-    libro_con_errores   = aplicar_errores_libro(libro_limpio)
+    cartola_con_errores = aplicar_errores_cartola(cartola_limpia, idx_partidas_manuales, divergent_idx=divergent_idx)
+    libro_con_errores   = aplicar_errores_libro(libro_limpio, idx_partidas_manuales, divergent_idx=divergent_idx)
     print(f"      Cartola final: {len(cartola_con_errores)} filas")
     print(f"      Libro final:   {len(libro_con_errores)} filas")
 
