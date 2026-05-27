@@ -10,7 +10,7 @@ OUTPUT_DIR = BASE_DIR / "data" / "output"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # ─── Volumen ──────────────────────────────────────────────────────────────────
-N_TRANSACCIONES = 50
+N_TRANSACCIONES = 50  # Testing dataset pequeño para debugging de conciliación
 POOL_RUT_SIZE = 300
 
 # ─── Rango de fechas (año 2024) ───────────────────────────────────────────────
