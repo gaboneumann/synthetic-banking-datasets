@@ -376,6 +376,16 @@ def generar_transacciones_base(n: int) -> tuple[pd.DataFrame, frozenset[int]]:
             else:
                 df.at[idx, "monto_libro"] = int(spike_monto * rng.uniform(0.95, 1.05))
 
+    # Remap divergent_idx from pre-sort row-creation indices to post-sort positions.
+    # After sort_values + reset_index, each row's original creation index is in df["idx"].
+    # We build a new frozenset using the current positional index of any row whose
+    # original idx was in divergent_idx.
+    sorted_original_idx = df["idx"].tolist()
+    divergent_idx = frozenset(
+        pos for pos, orig_idx in enumerate(sorted_original_idx)
+        if orig_idx in divergent_idx
+    )
+
     df = df.drop(columns=["idx"])
     return df, divergent_idx
 
@@ -695,6 +705,8 @@ def aplicar_errores_libro(
     # ── Nivel 1: RUT con formato variable (inconsistente vs cartola) ──
     idx_rut = rng.choice(n, size=int(n * 0.50), replace=False)
     for i in idx_rut:
+        if i not in divergent_idx:
+            continue
         df.at[i, "RUT Auxiliar"] = _variar_rut(str(df.at[i, "RUT Auxiliar"]))
 
     # ── Nivel 1: Variación de mayúsculas y acentos en glosas (20%) ──
@@ -702,9 +714,11 @@ def aplicar_errores_libro(
     for i in idx_fmt:
         df.at[i, "Glosa Contable"] = _variar_descripcion(str(df.at[i, "Glosa Contable"]))
 
-    # ── Nivel 2: Variación de montos ±1.5% con cap $5.000 (15% filas) ──
+    # ── Nivel 2: Variación de montos ±1.5% con cap $5.000 (15% filas divergentes) ──
     idx_monto = rng.choice(n, size=int(n * 0.15), replace=False)
     for i in idx_monto:
+        if i not in divergent_idx:
+            continue
         for col in ["Debe (CLP)", "Haber (CLP)"]:
             val = df.at[i, col]
             if pd.notna(val) and val != 0:
@@ -734,9 +748,11 @@ def aplicar_errores_libro(
                 nueva = _fecha_cutoff(fecha)
                 df.at[i, "Fecha Contable"] = nueva.strftime("%Y-%m-%d")
 
-    # ── Nivel 2: Referencias incompletas (8% filas) ──
+    # ── Nivel 2: Referencias incompletas (8% filas divergentes) ──
     idx_ref = rng.choice(n, size=int(n * 0.08), replace=False)
     for i in idx_ref:
+        if i not in divergent_idx:
+            continue
         df.at[i, "Nº Referencia"] = _truncar_referencia(str(df.at[i, "Nº Referencia"]))
 
     # ── Nivel 2: NULL en Nº Referencia (~3%) — fuerza matching por monto+fecha ──

@@ -10,7 +10,7 @@ OUTPUT_DIR = BASE_DIR / "data" / "output"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # ─── Volumen ──────────────────────────────────────────────────────────────────
-N_TRANSACCIONES = 50
+N_TRANSACCIONES = 1000
 POOL_RUT_SIZE = 300
 
 # ─── Rango de fechas (año 2024) ───────────────────────────────────────────────
@@ -49,7 +49,7 @@ RANGOS_MONTO = {
 # ─── Estrategia de Coincidencia de Montos (Cartola vs Libro) ──────────────────
 PROB_MONTO_MATCH = 0.85          # 85% de filas coinciden (con tolerancia ±5%)
 TOLERANCIA_MONTO_MATCH = 0.05    # ±5% de tolerancia en filas que coinciden
-PROB_DIVERGENT = 0.12            # 12% de filas con divergencia de montos/errores
+PROB_DIVERGENT = 0.10            # Ratio: 90% matched, 10% divergent para alcanzar 85-95% match rate
 
 # ─── Inyección de Spikes de Montos Altos ──────────────────────────────────────
 MONTO_SPIKE_MIN = 10_000_000
