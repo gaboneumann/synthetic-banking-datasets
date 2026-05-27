@@ -336,10 +336,8 @@ def generar_transacciones_base(n: int) -> tuple[pd.DataFrame, frozenset[int]]:
         if i in divergent_idx:
             # divergent rows — independent lognormal (no match intended)
             monto_libro = _monto_lognormal(tipo)
-        else:
-            # non-divergent rows — ±5% tolerance (match)
-            tolerancia = rng.uniform(1.0 - TOLERANCIA_MONTO_MATCH, 1.0 + TOLERANCIA_MONTO_MATCH)
-            monto_libro = int(monto_cartola * tolerancia)
+        else:  # non-divergent rows — exact copy for matched pool
+            monto_libro = monto_cartola
 
         numero, dv = random.choice(pool)
         rut = _formatear_rut(numero, dv, formato=0)
@@ -373,8 +371,8 @@ def generar_transacciones_base(n: int) -> tuple[pd.DataFrame, frozenset[int]]:
             original_row_idx = int(df.at[idx, "idx"])
             if original_row_idx in divergent_idx:
                 df.at[idx, "monto_libro"] = int(rng.integers(MONTO_SPIKE_MIN, MONTO_SPIKE_MAX + 1))
-            else:
-                df.at[idx, "monto_libro"] = int(spike_monto * rng.uniform(0.95, 1.05))
+            else:  # spike row is not divergent — exact copy for matched pool
+                df.at[idx, "monto_libro"] = spike_monto
 
     # Remap divergent_idx from pre-sort row-creation indices to post-sort positions.
     # After sort_values + reset_index, each row's original creation index is in df["idx"].
