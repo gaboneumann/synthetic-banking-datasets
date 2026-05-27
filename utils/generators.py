@@ -762,33 +762,37 @@ def aplicar_errores_libro(
     # ── Nivel 3: Many-to-One ──
     # Un depósito en cartola = suma de N registros individuales en libro
     # Se crean grupos de 3-4 filas cuya suma equivale a una sola transacción
-    n_grupos = ERROR_RATES["many_to_one_grupos"]
-    idx_many = rng.choice(n, size=n_grupos, replace=False)
-    filas_many_to_one = []
-    for i in idx_many:
-        fila_base = df.iloc[i].copy()
-        monto_total = fila_base["Haber (CLP)"] if pd.notna(fila_base["Haber (CLP)"]) else fila_base["Debe (CLP)"]
-        if pd.isna(monto_total) or monto_total == 0:
-            continue
-        n_partes = random.randint(3, 4)
-        # Dividir el monto en partes no iguales
-        cortes = sorted(rng.integers(1, int(monto_total), size=n_partes - 1).tolist())
-        partes = [cortes[0]] + [cortes[k] - cortes[k-1] for k in range(1, len(cortes))] + [int(monto_total) - cortes[-1]]
-        for p, parte in enumerate(partes):
-            nueva_fila = fila_base.copy()
-            num_factura = random.randint(4000, 9999)
-            nueva_fila["Glosa Contable"] = f"Pago Factura {num_factura} {random.choice(['Proveedor A', 'Proveedor B', 'Proveedor C'])}"
-            nueva_fila["Nº Comprobante"] = fila_base["Nº Comprobante"] + f"-{p+1}"
-            if pd.notna(fila_base["Haber (CLP)"]):
-                nueva_fila["Haber (CLP)"] = parte
-            else:
-                nueva_fila["Debe (CLP)"] = parte
-            filas_many_to_one.append(nueva_fila)
-        # Eliminar la fila original del grupo (el depósito consolidado pasa a ser la suma)
-        df = df.drop(index=i)
+    n_grupos = min(ERROR_RATES["many_to_one_grupos"], max(1, n // 10))  # Limitar a disponible
+    if n_grupos > 0:
+        idx_many = rng.choice(n, size=n_grupos, replace=False)
+        filas_many_to_one = []
+        idx_eliminar = []
+        for i in idx_many:
+            fila_base = df.loc[i].copy()  # Usar .loc en lugar de .iloc
+            monto_total = fila_base["Haber (CLP)"] if pd.notna(fila_base["Haber (CLP)"]) else fila_base["Debe (CLP)"]
+            if pd.isna(monto_total) or monto_total == 0:
+                continue
+            n_partes = random.randint(3, 4)
+            # Dividir el monto en partes no iguales
+            cortes = sorted(rng.integers(1, int(monto_total), size=n_partes - 1).tolist())
+            partes = [cortes[0]] + [cortes[k] - cortes[k-1] for k in range(1, len(cortes))] + [int(monto_total) - cortes[-1]]
+            for p, parte in enumerate(partes):
+                nueva_fila = fila_base.copy()
+                num_factura = random.randint(4000, 9999)
+                nueva_fila["Glosa Contable"] = f"Pago Factura {num_factura} {random.choice(['Proveedor A', 'Proveedor B', 'Proveedor C'])}"
+                nueva_fila["Nº Comprobante"] = fila_base["Nº Comprobante"] + f"-{p+1}"
+                if pd.notna(fila_base["Haber (CLP)"]):
+                    nueva_fila["Haber (CLP)"] = parte
+                else:
+                    nueva_fila["Debe (CLP)"] = parte
+                filas_many_to_one.append(nueva_fila)
+            idx_eliminar.append(i)
 
-    if filas_many_to_one:
-        df = pd.concat([df, pd.DataFrame(filas_many_to_one)], ignore_index=True)
+        # Eliminar TODAS las filas originales de una vez, luego agregar las nuevas
+        if idx_eliminar:
+            df = df.drop(index=idx_eliminar).reset_index(drop=True)
+        if filas_many_to_one:
+            df = pd.concat([df, pd.DataFrame(filas_many_to_one)], ignore_index=True)
 
     # ── Nivel 3: Registros duplicados de comisión (~2.5%) ──
     idx_com = df.index[df["Código Transacción"].str.startswith("COM", na=False)].tolist()
