@@ -355,6 +355,7 @@ def generar_transacciones_base(n: int) -> tuple[pd.DataFrame, frozenset[int]]:
             "banco":           random.choice(BANCOS),
             "codigo":          _codigo_transaccion(tipo),
             "num_comprobante": _numero_comprobante(tipo, i + 1),
+            "tx_id":           f"TX{i:04d}",
         })
 
     df = pd.DataFrame(rows).sort_values("fecha").reset_index(drop=True)
@@ -419,6 +420,7 @@ def construir_cartola(df_base: pd.DataFrame, saldo_inicial: int) -> pd.DataFrame
         "Saldo Disponible":  saldos.astype(int),
         "Nº Documento":      df_base["referencia"],
         "Banco/Institución": df_base["banco"],
+        "tx_id":             df_base["tx_id"],
     })
     return cartola
 
@@ -447,6 +449,7 @@ def construir_libro(df_base: pd.DataFrame, saldo_inicial: int) -> pd.DataFrame:
         "Saldo":            saldo.astype(int),
         "Código Transacción": df_base["codigo"],
         "Nº Referencia":    df_base["referencia"],
+        "tx_id":            df_base["tx_id"],
     })
     return libro
 
@@ -675,9 +678,6 @@ def aplicar_errores_cartola(
     idx_null_ref = rng.choice(len(df), size=int(len(df) * ERROR_RATES["valores_null"]), replace=False)
     df.loc[idx_null_ref, "Nº Documento"] = np.nan
 
-    # ── Nivel 3: Reordenamiento aleatorio ──
-    df = df.sample(frac=1, random_state=99).reset_index(drop=True)
-
     return df
 
 # ─── Aplicadores de errores — Libro Auxiliar ──────────────────────────────────
@@ -779,6 +779,7 @@ def aplicar_errores_libro(
                 num_factura = random.randint(4000, 9999)
                 nueva_fila["Glosa Contable"] = f"Pago Factura {num_factura} {random.choice(['Proveedor A', 'Proveedor B', 'Proveedor C'])}"
                 nueva_fila["Nº Comprobante"] = fila_base["Nº Comprobante"] + f"-{p+1}"
+                nueva_fila["tx_id"] = f"{fila_base['tx_id']}-{chr(ord('a') + p)}"
                 if pd.notna(fila_base["Haber (CLP)"]):
                     nueva_fila["Haber (CLP)"] = parte
                 else:
@@ -818,8 +819,5 @@ def aplicar_errores_libro(
     if len(df) > n_faltantes:
         idx_eliminar = rng.choice(len(df), size=n_faltantes, replace=False)
         df = df.drop(index=idx_eliminar).reset_index(drop=True)
-
-    # ── Nivel 3: Reordenamiento aleatorio ──
-    df = df.sample(frac=1, random_state=77).reset_index(drop=True)
 
     return df

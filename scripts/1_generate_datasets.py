@@ -262,6 +262,15 @@ def main():
     print(f"      Cartola final: {len(cartola_con_errores)} filas")
     print(f"      Libro final:   {len(libro_con_errores)} filas")
 
+    # Unified reordering: sort both datasets by tx_id so positional correspondence is preserved.
+    # Many-to-one rows (with -a/-b/-c suffix) sort adjacent to their parent.
+    cartola_con_errores = cartola_con_errores.sort_values("tx_id").reset_index(drop=True)
+    libro_con_errores   = libro_con_errores.sort_values("tx_id").reset_index(drop=True)
+
+    # Drop internal tracking column before Excel export (not part of output spec).
+    cartola_con_errores = cartola_con_errores.drop(columns=["tx_id"])
+    libro_con_errores   = libro_con_errores.drop(columns=["tx_id"])
+
     print("\n[4/4] Exportando archivos Excel...")
     escribir_cartola(cartola_con_errores, ARCHIVO_CARTOLA)
     escribir_libro(libro_con_errores,     ARCHIVO_LIBRO)
