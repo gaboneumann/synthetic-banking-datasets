@@ -10,8 +10,16 @@ OUTPUT_DIR = BASE_DIR / "data" / "output"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # ─── Volumen ──────────────────────────────────────────────────────────────────
-N_TRANSACCIONES = 50  # Testing dataset pequeño para debugging de conciliación
+N_TRANSACCIONES = 200  # Dataset de prueba para conciliación (escala-invariante)
 POOL_RUT_SIZE = 300
+
+# ─── Distribución de categorías (escala invariante con N) ─────────────────────
+DISTRIBUCION_CATEGORIAS = {
+    "happy_path":          0.75,
+    "excepciones_negocio": 0.15,
+    "noise":               0.07,
+    "anomalias_criticas":  0.03,
+}
 
 # ─── Rango de fechas (año 2024) ───────────────────────────────────────────────
 FECHA_INICIO = "2024-01-01"
@@ -46,10 +54,8 @@ RANGOS_MONTO = {
     },
 }
 
-# ─── Estrategia de Coincidencia de Montos (Cartola vs Libro) ──────────────────
-PROB_MONTO_MATCH = 0.85          # 85% de filas coinciden (con tolerancia ±2%)
-TOLERANCIA_MONTO_MATCH = 0.02    # ±2% de tolerancia en filas que coinciden (aligned with matcher)
-PROB_DIVERGENT = 0.10            # Ratio: 90% matched, 10% divergent para alcanzar 85-95% match rate
+# ─── Tolerancia de Montos (alineada con el matcher) ──────────────────────────
+TOLERANCIA_MONTO_MATCH = 0.02    # ±2% de tolerancia (informativo, no usado en generación)
 
 # ─── Inyección de Spikes de Montos Altos ──────────────────────────────────────
 MONTO_SPIKE_MIN = 10_000_000
@@ -139,24 +145,18 @@ TIPOS_OPERACION = {
 
 # ─── Tasas de error ───────────────────────────────────────────────────────────
 ERROR_RATES = {
-    # Nivel 1
-    "desfase_dias":        (1, 3),    # min/max días de desfase general
+    # Nivel 1 — magnitudes de mecánicas (no distribución)
+    "desfase_dias":        (1, 3),    # min/max días de desfase (cartola-side)
     "cutoff_dias":         (1, 2),    # días que cruzan fin de mes
-    "variacion_monto_pct": 0.015,     # ±1.5%
+    "variacion_monto_pct": 0.015,     # ±1.5% (libro-side, bucket noise)
     "variacion_monto_cap": 5_000,     # techo absoluto de diferencia (si supera → error digitación)
     "rut_formatos":        3,         # número de formatos de RUT posibles
-    # Nivel 2
-    "duplicados":          0.025,     # 2.5%
+    # Nivel 2 — cosmética (se aplica solo a filas noise)
     "campos_vacios":       0.05,      # 5%
     "valores_null":        0.03,      # 3%
-    # Nivel 3
-    "registros_faltantes": (1, 2),    # cheques no cobrados: 1-2 sin correlato en cartola
-    "many_to_one_grupos":  3,         # número de grupos many-to-one a generar
 }
 
-# ─── Partidas con Desfase de Días ─────────────────────────────────────────────
-# Porcentaje de datos con discrepancias de fechas entre cartola y libro
-PORCENTAJE_DATOS_CON_DESFASE = 0.50   # 50% de los datos
+# ─── Rangos de días para partidas envejecidas ─────────────────────────────────
 # Rangos de días posibles (distribución aleatoria)
 RANGOS_DESFASE_DIAS = [
     (0, 30),      # 0-30 días

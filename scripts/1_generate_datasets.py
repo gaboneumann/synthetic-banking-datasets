@@ -20,12 +20,13 @@ from openpyxl.utils import get_column_letter
 from scripts.config import (
     N_TRANSACCIONES, SALDO_INICIAL,
     ARCHIVO_CARTOLA, ARCHIVO_LIBRO,
+    DISTRIBUCION_CATEGORIAS,
 )
 from utils.generators import (
     generar_transacciones_base,
     construir_cartola,
     construir_libro,
-    aplicar_partidas_manuales_desfasadas,
+    construir_mapa_envejecimiento,
     aplicar_errores_cartola,
     aplicar_errores_libro,
 )
@@ -243,35 +244,40 @@ def main():
     print("  Generador de Datasets Sintéticos Bancarios Chilenos v2.0")
     print("=" * 65)
 
-    print(f"\n[1/4] Generando {N_TRANSACCIONES} transacciones base...")
-    df_base, divergent_idx = generar_transacciones_base(N_TRANSACCIONES)
+    print(f"\n[1/3] Generando {N_TRANSACCIONES} transacciones base...")
+    df_base = generar_transacciones_base(N_TRANSACCIONES)
     print(f"      {len(df_base)} transacciones generadas ✓")
 
-    print("\n[2/4] Construyendo estructuras limpias...")
+    # Verificación de distribución de categorías
+    props  = df_base["categoria"].value_counts(normalize=True).to_dict()
+    counts = df_base["categoria"].value_counts().to_dict()
+    print("      Distribución categorías (medida):")
+    for k in DISTRIBUCION_CATEGORIAS:
+        print(f"        {k:22s} {counts.get(k, 0):4d}  ({props.get(k, 0):.3f})")
+    assert sum(counts.values()) == len(df_base), "La partición no suma N"
+
+    # Mapa de fechas envejecidas para partidas noise (compartido entre ambas vistas)
+    mapa_env = construir_mapa_envejecimiento(df_base)
+
+    print("\n[2/3] Construyendo estructuras y aplicando errores intencionales...")
     cartola_limpia = construir_cartola(df_base, SALDO_INICIAL)
     libro_limpio   = construir_libro(df_base, SALDO_INICIAL)
-    print("      Cartola bancaria y libro auxiliar construidos ✓")
 
-    print("\n[2.5/4] Aplicando desfase de fechas (50% de los datos)...")
-    cartola_limpia, libro_limpio, idx_partidas_manuales = aplicar_partidas_manuales_desfasadas(cartola_limpia, libro_limpio)
-    print("      Desfase de fechas aplicado al 50% de los datos ✓")
-
-    print("\n[3/4] Aplicando errores intencionales (Nivel 1 → 2 → 3)...")
-    cartola_con_errores = aplicar_errores_cartola(cartola_limpia, idx_partidas_manuales, divergent_idx=divergent_idx)
-    libro_con_errores   = aplicar_errores_libro(libro_limpio, idx_partidas_manuales, divergent_idx=divergent_idx)
+    cartola_con_errores = aplicar_errores_cartola(cartola_limpia, mapa_env)
+    libro_con_errores   = aplicar_errores_libro(libro_limpio, mapa_env)
     print(f"      Cartola final: {len(cartola_con_errores)} filas")
     print(f"      Libro final:   {len(libro_con_errores)} filas")
 
-    # Unified reordering: sort both datasets by tx_id so positional correspondence is preserved.
-    # Many-to-one rows (with -a/-b/-c suffix) sort adjacent to their parent.
+    # Reordenamiento unificado: ordenar por tx_id para mantener correspondencia posicional.
+    # Las filas many-to-one (sufijo -a/-b/-c) quedan adyacentes a su padre.
     cartola_con_errores = cartola_con_errores.sort_values("tx_id").reset_index(drop=True)
     libro_con_errores   = libro_con_errores.sort_values("tx_id").reset_index(drop=True)
 
-    # Drop internal tracking column before Excel export (not part of output spec).
-    cartola_con_errores = cartola_con_errores.drop(columns=["tx_id"])
-    libro_con_errores   = libro_con_errores.drop(columns=["tx_id"])
+    # Eliminar columnas de tracking interno antes de exportar (no forman parte del output).
+    cartola_con_errores = cartola_con_errores.drop(columns=["tx_id", "categoria"])
+    libro_con_errores   = libro_con_errores.drop(columns=["tx_id", "categoria"])
 
-    print("\n[4/4] Exportando archivos Excel...")
+    print("\n[3/3] Exportando archivos Excel...")
     escribir_cartola(cartola_con_errores, ARCHIVO_CARTOLA)
     escribir_libro(libro_con_errores,     ARCHIVO_LIBRO)
 

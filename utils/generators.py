@@ -18,10 +18,9 @@ from scripts.config import (
     NOMBRES_CHILENOS, PROVEEDORES, TIPOS_OPERACION,
     MONTO_MIN, MONTO_MAX, FECHA_INICIO, FECHA_FIN,
     ERROR_RATES, RETENCION_HONORARIOS, POOL_RUT_SIZE,
-    PORCENTAJE_DATOS_CON_DESFASE, RANGOS_DESFASE_DIAS,
-    RANGOS_MONTO, PROB_MONTO_MATCH, TOLERANCIA_MONTO_MATCH,
+    RANGOS_DESFASE_DIAS, RANGOS_MONTO,
     MONTO_SPIKE_MIN, MONTO_SPIKE_MAX, N_TRANSACCIONES_SPIKE,
-    PROB_DIVERGENT
+    DISTRIBUCION_CATEGORIAS,
 )
 
 rng = np.random.default_rng(42)
@@ -309,35 +308,46 @@ def _glosa_libro(tipo: str, num_factura: int | None = None) -> str:
     }
     return random.choice(mapa.get(tipo, ["Registro Contable"]))
 
+# ─── Partición de categorías ──────────────────────────────────────────────────
+
+def _split_indices(idx_list: list, k: int) -> list[list]:
+    """Reparte idx_list en k sublistas por posición (round-robin estable)."""
+    buckets: list[list] = [[] for _ in range(k)]
+    for pos, item in enumerate(idx_list):
+        buckets[pos % k].append(item)
+    return buckets
+
+
+def _asignar_categorias(n: int) -> list[str]:
+    """
+    Devuelve una lista de n etiquetas de categoría que respeta
+    DISTRIBUCION_CATEGORIAS con conteos exactos que SIEMPRE suman n.
+    El remanente de redondeo se corrige sobre happy_path (el bucket
+    más grande y tolerante). Se baraja con el rng sembrado.
+    """
+    counts = {k: round(n * v) for k, v in DISTRIBUCION_CATEGORIAS.items()}
+    diff = n - sum(counts.values())    # puede ser +/- por redondeo
+    counts["happy_path"] += diff       # absorber remanente en happy_path
+    labels: list[str] = []
+    for cat, cnt in counts.items():
+        labels.extend([cat] * cnt)
+    rng.shuffle(labels)                # rng sembrado (semilla 42)
+    return labels
+
+
 # ─── Generador base ───────────────────────────────────────────────────────────
 
-# REEMPLAZAR la función completa con esto:
-
-
-
-
-def generar_transacciones_base(n: int) -> tuple[pd.DataFrame, frozenset[int]]:
+def generar_transacciones_base(n: int) -> pd.DataFrame:
     tipos  = list(TIPOS_OPERACION.keys())
     pesos  = list(TIPOS_OPERACION.values())
     pool   = [_generar_rut_base() for _ in range(POOL_RUT_SIZE)]
-
-    # Pre-sample shared divergent pool (~12% of row indices)
-    n_divergent = max(1, int(n * PROB_DIVERGENT))
-    divergent_indices = rng.choice(n, size=n_divergent, replace=False)
-    divergent_idx = frozenset(int(x) for x in divergent_indices)
 
     rows = []
     for i in range(n):
         tipo  = random.choices(tipos, weights=pesos)[0]
         fecha = _fecha_aleatoria()
         monto_cartola = _monto_lognormal(tipo)
-
-        # Gate monto divergence on divergent_idx membership
-        if i in divergent_idx:
-            # divergent rows — independent lognormal (no match intended)
-            monto_libro = _monto_lognormal(tipo)
-        else:  # non-divergent rows — exact copy for matched pool
-            monto_libro = monto_cartola
+        monto_libro = monto_cartola   # divergencia introducida SOLO por los applicadores
 
         numero, dv = random.choice(pool)
         rut = _formatear_rut(numero, dv, formato=0)
@@ -368,25 +378,11 @@ def generar_transacciones_base(n: int) -> tuple[pd.DataFrame, frozenset[int]]:
         for idx in spike_indices:
             spike_monto = int(rng.integers(MONTO_SPIKE_MIN, MONTO_SPIKE_MAX + 1))
             df.at[idx, "monto_cartola"] = spike_monto
-            # Gate spike monto divergence on divergent_idx membership
-            original_row_idx = int(df.at[idx, "idx"])
-            if original_row_idx in divergent_idx:
-                df.at[idx, "monto_libro"] = int(rng.integers(MONTO_SPIKE_MIN, MONTO_SPIKE_MAX + 1))
-            else:  # spike row is not divergent — exact copy for matched pool
-                df.at[idx, "monto_libro"] = spike_monto
-
-    # Remap divergent_idx from pre-sort row-creation indices to post-sort positions.
-    # After sort_values + reset_index, each row's original creation index is in df["idx"].
-    # We build a new frozenset using the current positional index of any row whose
-    # original idx was in divergent_idx.
-    sorted_original_idx = df["idx"].tolist()
-    divergent_idx = frozenset(
-        pos for pos, orig_idx in enumerate(sorted_original_idx)
-        if orig_idx in divergent_idx
-    )
+            df.at[idx, "monto_libro"] = spike_monto
 
     df = df.drop(columns=["idx"])
-    return df, divergent_idx
+    df["categoria"] = _asignar_categorias(len(df))
+    return df
 
 # ─── Construcción de Cartola Bancaria ─────────────────────────────────────────
 
@@ -421,6 +417,7 @@ def construir_cartola(df_base: pd.DataFrame, saldo_inicial: int) -> pd.DataFrame
         "Nº Documento":      df_base["referencia"],
         "Banco/Institución": df_base["banco"],
         "tx_id":             df_base["tx_id"],
+        "categoria":         df_base["categoria"],
     })
     return cartola
 
@@ -450,6 +447,7 @@ def construir_libro(df_base: pd.DataFrame, saldo_inicial: int) -> pd.DataFrame:
         "Código Transacción": df_base["codigo"],
         "Nº Referencia":    df_base["referencia"],
         "tx_id":            df_base["tx_id"],
+        "categoria":        df_base["categoria"],
     })
     return libro
 
@@ -520,163 +518,123 @@ def _variar_monto_con_cap(monto: float) -> float:
 
 # ─── Partidas Manuales con Desfase de Días ────────────────────────────────────
 
-def _generar_fechas_antiguas_distribuidas(n_partidas: int) -> list[datetime]:
+def _generar_fechas_antiguas_distribuidas(n_partidas: int) -> list[str]:
     """
-    Genera n_partidas fechas antiguas desde hoy, distribuidas equitativamente
-    en los 4 rangos: 0-30, 31-60, 61-90, 91-120 días atrás.
+    Genera n_partidas fechas antiguas ancladas a FECHA_FIN, distribuidas
+    equitativamente en los 4 rangos: 0-30, 31-60, 61-90, 91-120 días atrás.
 
     Distribución asegurada: ~25% en cada rango.
-    Retorna lista de fechas (datetime).
+    Retorna lista de strings "%Y-%m-%d".
     """
     fechas = []
-    hoy = datetime.now()
+    ancla = pd.Timestamp(FECHA_FIN)
 
     # Distribuir uniformemente: n_partidas / 4 rangos
     partidas_por_rango = n_partidas // len(RANGOS_DESFASE_DIAS)
     residuo = n_partidas % len(RANGOS_DESFASE_DIAS)
 
-    rango_idx = 0
-    for min_d, max_d in RANGOS_DESFASE_DIAS:
-        # Distribuir partidas en este rango
+    for rango_idx, (min_d, max_d) in enumerate(RANGOS_DESFASE_DIAS):
         n_en_este_rango = partidas_por_rango + (1 if rango_idx < residuo else 0)
-
-        # Generar días aleatorios dentro del rango
         dias_list = rng.integers(min_d, max_d + 1, size=n_en_este_rango)
-
         for dias_atras in dias_list:
-            fecha = hoy - timedelta(days=int(dias_atras))
-            fechas.append(fecha)
+            fecha = ancla - timedelta(days=int(dias_atras))
+            fechas.append(fecha.strftime("%Y-%m-%d"))
 
-        rango_idx += 1
-
-    # Mezclar para aleatorizar orden
     rng.shuffle(fechas)
     return fechas
 
-def aplicar_partidas_manuales_desfasadas(
-    cartola: pd.DataFrame,
-    libro: pd.DataFrame,
-) -> tuple[pd.DataFrame, pd.DataFrame, list[int]]:
+
+def construir_mapa_envejecimiento(df_base: pd.DataFrame) -> dict[str, str]:
     """
-    Reemplaza fechas del 50% de los datos con fechas antiguas distribuidas
-    aleatoriamente en los 4 rangos desde hoy: 0-30, 31-60, 61-90, 90-120 días.
-
-    Las partidas tendrán antigüedad variable, simulando que fueron procesadas
-    en diferentes fechas del pasado reciente.
-
-    Retorna: (cartola_modificada, libro_modificado, índices_partidas_manuales)
+    Genera un mapa {tx_id: fecha_str} para el primer semilote de filas noise.
+    Ambos applicadores usan este mapa para asignar la MISMA fecha envejecida
+    en sus columnas respectivas, sin crear una discrepancia cartola/libro.
     """
-    cartola = cartola.copy()
-    libro = libro.copy()
-
-    # Calcular cantidad de partidas (50% de los datos)
-    n_total = len(cartola)
-    n_partidas = max(1, int(n_total * PORCENTAJE_DATOS_CON_DESFASE))
-
-    # Seleccionar índices aleatorios (sin reemplazo)
-    idx_seleccionados = rng.choice(len(cartola), size=n_partidas, replace=False)
-
-    # Generar fechas antiguas distribuidas en los 4 rangos
-    fechas_antiguas = _generar_fechas_antiguas_distribuidas(n_partidas)
-
-    # Reemplazar fechas con fechas antiguas distribuidas
-    for idx, fecha_antigua in zip(idx_seleccionados, fechas_antiguas):
-        fecha_str = fecha_antigua.strftime("%Y-%m-%d")
-
-        # Actualizar Fecha Operación en cartola
-        cartola.iloc[idx, cartola.columns.get_loc("Fecha Operación")] = fecha_str
-
-        # Actualizar Fecha Valor en cartola (mantener consistencia)
-        cartola.iloc[idx, cartola.columns.get_loc("Fecha Valor")] = fecha_str
-
-        # Actualizar Fecha Contable en libro (mismo índice)
-        if idx < len(libro):
-            libro.iloc[idx, libro.columns.get_loc("Fecha Contable")] = fecha_str
-
-    return cartola, libro, list(idx_seleccionados)
+    noise_tx = sorted(df_base.loc[df_base["categoria"] == "noise", "tx_id"].tolist())
+    if not noise_tx:
+        return {}
+    aged_tx = _split_indices(noise_tx, 2)[0]   # primera mitad → envejecidas
+    if not aged_tx:
+        return {}
+    fechas = _generar_fechas_antiguas_distribuidas(len(aged_tx))
+    return dict(zip(aged_tx, fechas))
 
 # ─── Aplicadores de errores — Cartola ─────────────────────────────────────────
 
 def aplicar_errores_cartola(
     cartola: pd.DataFrame,
-    idx_partidas_manuales: list[int] | None = None,
-    divergent_idx: frozenset[int] | None = None,
+    mapa_env: dict[str, str],
 ) -> pd.DataFrame:
+    """
+    Aplica errores intencionales a la cartola según la categoría de cada fila.
+
+    Mecánicas (ADR-3 — cartola-side):
+      noise         → desfase de fechas ±1-3 días, cut-off, glosa typo,
+                       campos vacíos cosmético, fechas envejecidas (mapa_env)
+      anomalias     → duplicado exacto (mismo tx_id en ambas vistas)
+      happy_path /
+      excepciones   → sin mutación en cartola (excepciones son libro-side)
+    """
     df = cartola.copy()
-    n  = len(df)
 
-    if divergent_idx is None:
-        divergent_idx = frozenset()
+    # ── Índices por categoría ──
+    cat = df["categoria"]
+    noise_idx = sorted(df.index[cat == "noise"].tolist())
+    anom_idx  = sorted(df.index[cat == "anomalias_criticas"].tolist())
 
-    # Excluir partidas manuales de errores que modifiquen fechas
-    if idx_partidas_manuales is None:
-        idx_partidas_manuales = []
-    idx_partidas_manuales = set(idx_partidas_manuales)
+    # ── Noise: desfase de fechas cartola-side (libro mantiene fecha base) ──
+    if noise_idx:
+        min_d, max_d = ERROR_RATES["desfase_dias"]
+        # Separar aged_tx del resto de noise para evitar solapamiento
+        aged_tx_set = set(mapa_env.keys())
+        desfase_candidates = [i for i in noise_idx
+                               if df.at[i, "tx_id"] not in aged_tx_set]
+        for i in desfase_candidates:
+            fecha = pd.to_datetime(df.at[i, "Fecha Operación"])
+            delta = random.randint(min_d, max_d) * random.choice([-1, 1])
+            nueva_fecha = (fecha + timedelta(days=delta)).strftime("%Y-%m-%d")
+            df.at[i, "Fecha Operación"] = nueva_fecha
+            df.at[i, "Fecha Valor"]     = nueva_fecha
 
-    # ── Nivel 1: Desfase de fechas ±1-3 días (30% filas) ──
-    # EXCLUIR partidas manuales
-    min_d, max_d = ERROR_RATES["desfase_dias"]
-    candidatos = [i for i in range(n) if i not in idx_partidas_manuales]
-    n_desfase = int(n * 0.30)
-    idx_desfase = rng.choice(candidatos, size=min(n_desfase, len(candidatos)), replace=False)
-    for i in idx_desfase:
-        fecha = pd.to_datetime(df.at[i, "Fecha Operación"])
-        delta = random.randint(min_d, max_d) * random.choice([-1, 1])
-        df.at[i, "Fecha Operación"] = (fecha + timedelta(days=delta)).strftime("%Y-%m-%d")
-
-    # ── Nivel 1: Cut-off de mes (fechas al 30/31 → 01/02 del siguiente) ──
-    for i in range(n):
+    # ── Noise: cut-off de mes (solo noise rows en últimos 2 días del mes) ──
+    for i in noise_idx:
         fecha = pd.to_datetime(df.at[i, "Fecha Operación"])
         _, ultimo = monthrange(fecha.year, fecha.month)
-        if fecha.day >= ultimo - 1:   # últimos 2 días del mes
-            if random.random() < 0.40:   # 40% de esas fechas se desplazan
+        if fecha.day >= ultimo - 1:
+            if random.random() < 0.40:
                 nueva = _fecha_cutoff(fecha)
                 df.at[i, "Fecha Operación"] = nueva.strftime("%Y-%m-%d")
 
-    # ── Nivel 1: RUT con formato variable (solo filas divergentes) ──
-    idx_rut = rng.choice(n, size=int(n * 0.40), replace=False)
-    for i in idx_rut:
-        if i in divergent_idx:
-            df.at[i, "RUT Origen/Destino"] = _variar_rut(str(df.at[i, "RUT Origen/Destino"]))
+    # ── Noise: glosa typo (segunda mitad de noise_idx) ──
+    if noise_idx:
+        glosa_sub = _split_indices(noise_idx, 2)[1]
+        for i in glosa_sub:
+            df.at[i, "Glosa"] = _variar_descripcion(str(df.at[i, "Glosa"]))
 
-    # ── Nivel 1: Referencias incompletas (10% filas, solo divergentes) ──
-    idx_ref = rng.choice(n, size=int(n * 0.10), replace=False)
-    for i in idx_ref:
-        if i in divergent_idx:
-            df.at[i, "Nº Documento"] = _truncar_referencia(str(df.at[i, "Nº Documento"]))
+    # ── Noise: campos vacíos cosmético (subset noise) ──
+    if noise_idx:
+        n_vacios = max(1, int(len(noise_idx) * ERROR_RATES["campos_vacios"]))
+        vacios_sub = noise_idx[:n_vacios]
+        for col in ["Glosa", "Banco/Institución"]:
+            if col in df.columns:
+                for i in vacios_sub:
+                    df.at[i, col] = ""
 
-    # ── Nivel 1: Glosas truncadas (5% filas) ──
-    idx_trunc = rng.choice(n, size=int(n * 0.05), replace=False)
-    for i in idx_trunc:
-        desc = str(df.at[i, "Glosa"])
-        df.at[i, "Glosa"] = desc[:max(5, len(desc)//2)] + "..."
+    # ── Noise: fechas envejecidas (mapa_env — cartola-side) ──
+    tx_to_idx = {df.at[i, "tx_id"]: i for i in df.index}
+    for tx_id, fecha_str in mapa_env.items():
+        if tx_id in tx_to_idx:
+            i = tx_to_idx[tx_id]
+            df.at[i, "Fecha Operación"] = fecha_str
+            df.at[i, "Fecha Valor"]     = fecha_str
 
-    # ── Nivel 2: Duplicados (~2.5%) ──
-    n_dup    = max(1, int(n * ERROR_RATES["duplicados"]))
-    idx_dup  = rng.choice(n, size=n_dup, replace=False)
-    duplicados = df.iloc[idx_dup].copy()
-    df = pd.concat([df, duplicados], ignore_index=True)
-
-    # ── Nivel 2: Campos vacíos (~5%) ──
-    for col in ["Glosa", "Banco/Institución"]:
-        if col in df.columns:
-            idx_empty = rng.choice(len(df), size=int(len(df) * ERROR_RATES["campos_vacios"]), replace=False)
-            df.loc[idx_empty, col] = ""
-
-    # ── Nivel 2: Variación de formato descripciones (20% filas) ──
-    idx_fmt = rng.choice(len(df), size=int(len(df) * 0.20), replace=False)
-    for i in idx_fmt:
-        df.at[i, "Glosa"] = _variar_descripcion(str(df.at[i, "Glosa"]))
-
-    # ── Nivel 3: NULL en montos (~3%) ──
-    for col in ["Cargos (CLP)", "Abonos (CLP)", "Saldo Disponible"]:
-        if col in df.columns:
-            idx_null = rng.choice(len(df), size=int(len(df) * ERROR_RATES["valores_null"]), replace=False)
-            df.loc[idx_null, col] = np.nan
-
-    # ── Nivel 3: NULL en Nº Documento (~3%) ──
-    idx_null_ref = rng.choice(len(df), size=int(len(df) * ERROR_RATES["valores_null"]), replace=False)
-    df.loc[idx_null_ref, "Nº Documento"] = np.nan
+    # ── Anomalias: duplicado exacto (keyed por tx_id para coherencia con libro) ──
+    if anom_idx:
+        anom_tx_sorted = sorted(df.loc[anom_idx, "tx_id"].tolist())
+        dup_tx_ids = set(_split_indices(anom_tx_sorted, 3)[0])
+        dup_rows = df[df["tx_id"].isin(dup_tx_ids)].copy()
+        if not dup_rows.empty:
+            df = pd.concat([df, dup_rows], ignore_index=True)
 
     return df
 
@@ -684,140 +642,155 @@ def aplicar_errores_cartola(
 
 def aplicar_errores_libro(
     libro: pd.DataFrame,
-    idx_partidas_manuales: list[int] | None = None,
-    divergent_idx: frozenset[int] | None = None,
+    mapa_env: dict[str, str],
 ) -> pd.DataFrame:
+    """
+    Aplica errores intencionales al libro según la categoría de cada fila.
+
+    Mecánicas (ADR-3 — libro-side):
+      excepciones   → many-to-one (m2o), honorarios neto, comisión duplicada
+      noise         → variación monto ±1.5%, RUT variante, glosa typo,
+                       ref truncada, fechas envejecidas (mapa_env)
+      anomalias     → duplicado exacto, monto grave, registros faltantes
+      happy_path    → sin mutación
+    """
     df = libro.copy()
-    n  = len(df)
+    cat = df["categoria"]
 
-    if divergent_idx is None:
-        divergent_idx = frozenset()
+    # ── tx_id objetivo por categoría (capturados ANTES de toda mutación) ──
+    # El many-to-one hace reset_index(drop=True); cualquier índice posicional
+    # capturado antes queda obsoleto. Por eso todo el targeting es por tx_id
+    # (ADR-4): se resuelve a la posición actual recién al momento de aplicar.
+    exc_tx   = sorted(df.loc[cat == "excepciones_negocio", "tx_id"].tolist())
+    noise_tx = sorted(df.loc[cat == "noise", "tx_id"].tolist())
+    anom_tx  = sorted(df.loc[cat == "anomalias_criticas", "tx_id"].tolist())
 
-    # Excluir partidas manuales de errores que modifiquen fechas
-    if idx_partidas_manuales is None:
-        idx_partidas_manuales = []
-    idx_partidas_manuales = set(idx_partidas_manuales)
+    # Sub-split de excepciones por tx_id (round-robin estable)
+    if exc_tx:
+        sub = _split_indices(exc_tx, 3)
+        m2o_tx, hon_tx, com_tx = sub[0], sub[1], sub[2]
+    else:
+        m2o_tx, hon_tx, com_tx = [], [], []
 
-    # ── Nivel 1: Glosas genéricas vs. específicas ya diferenciadas en construcción ──
+    def _idx_de(tx_id: str) -> int | None:
+        """Resuelve un tx_id a su posición actual en df (None si no existe)."""
+        matches = df.index[df["tx_id"] == tx_id].tolist()
+        return matches[0] if matches else None
 
-    # ── Nivel 1: RUT con formato variable (inconsistente vs cartola) ──
-    idx_rut = rng.choice(n, size=int(n * 0.50), replace=False)
-    for i in idx_rut:
-        if i not in divergent_idx:
+    # ── Excepciones: many-to-one (por tx_id) ──
+    if m2o_tx:
+        filas_m2o = []
+        idx_eliminar_m2o = []
+        for tx in m2o_tx:
+            i = _idx_de(tx)
+            if i is None:
+                continue
+            fila_base = df.loc[i].copy()
+            monto_total = fila_base["Haber (CLP)"] if pd.notna(fila_base.get("Haber (CLP)")) else fila_base.get("Debe (CLP)")
+            if pd.isna(monto_total) or monto_total == 0:
+                continue
+            n_partes = random.randint(3, 4)
+            cortes = sorted(rng.integers(1, int(monto_total), size=n_partes - 1).tolist())
+            partes = ([cortes[0]]
+                      + [cortes[k] - cortes[k-1] for k in range(1, len(cortes))]
+                      + [int(monto_total) - cortes[-1]])
+            for p, parte in enumerate(partes):
+                nueva_fila = fila_base.copy()
+                num_factura = random.randint(4000, 9999)
+                nueva_fila["Glosa Contable"]  = f"Pago Factura {num_factura} {random.choice(['Proveedor A', 'Proveedor B', 'Proveedor C'])}"
+                nueva_fila["Nº Comprobante"]  = str(fila_base["Nº Comprobante"]) + f"-{p+1}"
+                nueva_fila["tx_id"]           = f"{fila_base['tx_id']}-{chr(ord('a') + p)}"
+                if pd.notna(fila_base.get("Haber (CLP)")):
+                    nueva_fila["Haber (CLP)"] = parte
+                else:
+                    nueva_fila["Debe (CLP)"]  = parte
+                filas_m2o.append(nueva_fila)
+            idx_eliminar_m2o.append(i)
+        if idx_eliminar_m2o:
+            df = df.drop(index=idx_eliminar_m2o).reset_index(drop=True)
+        if filas_m2o:
+            df = pd.concat([df, pd.DataFrame(filas_m2o)], ignore_index=True)
+
+    # ── Excepciones: honorarios neto/bruto (por tx_id) ──
+    for tx in hon_tx:
+        i = _idx_de(tx)
+        if i is None:
             continue
-        df.at[i, "RUT Auxiliar"] = _variar_rut(str(df.at[i, "RUT Auxiliar"]))
+        for col in ["Haber (CLP)", "Debe (CLP)"]:
+            val = df.at[i, col]
+            if pd.notna(val) and val > 0:
+                df.at[i, col] = round(float(val) * (1 - RETENCION_HONORARIOS), -2)
+                df.at[i, "Glosa Contable"] = "Honorarios Neto (retención 13.75%)"
+                break
 
-    # ── Nivel 1: Variación de mayúsculas y acentos en glosas (20%) ──
-    idx_fmt = rng.choice(n, size=int(n * 0.20), replace=False)
-    for i in idx_fmt:
-        df.at[i, "Glosa Contable"] = _variar_descripcion(str(df.at[i, "Glosa Contable"]))
+    # ── Excepciones: comisión duplicada (por tx_id) ──
+    com_idx_actual = df.index[df["tx_id"].isin(com_tx)].tolist()
+    if com_idx_actual:
+        dup_com = df.loc[com_idx_actual].copy()
+        dup_com["Glosa Contable"] = "Cargo Comisión Duplicado"
+        df = pd.concat([df, dup_com], ignore_index=True)
 
-    # ── Nivel 2: Variación de montos ±1.5% con cap $5.000 (15% filas divergentes) ──
-    idx_monto = rng.choice(n, size=int(n * 0.15), replace=False)
-    for i in idx_monto:
-        if i not in divergent_idx:
-            continue
+    # ── Noise: variación monto ±1.5% + RUT variante (por tx_id, libro-side) ──
+    noise_idx_actual = df.index[df["tx_id"].isin(noise_tx)].tolist()
+    for i in noise_idx_actual:
         for col in ["Debe (CLP)", "Haber (CLP)"]:
             val = df.at[i, col]
             if pd.notna(val) and val != 0:
                 df.at[i, col] = _variar_monto_con_cap(float(val))
+        df.at[i, "RUT Auxiliar"] = _variar_rut(str(df.at[i, "RUT Auxiliar"]))
 
-    # ── Nivel 2: Honorarios neto vs bruto (solo filas divergentes) ──
-    # Identificar filas de honorarios por el código HON
-    idx_hon = df.index[df["Código Transacción"].str.startswith("HON", na=False)].tolist()
-    for i in idx_hon:
-        if i not in divergent_idx:
-            continue
-        col = "Haber (CLP)"
-        val = df.at[i, col]
-        if pd.notna(val) and val > 0:
-            # Libro registra el neto (bruto × (1 - 13.75%))
-            df.at[i, col] = round(val * (1 - RETENCION_HONORARIOS), -2)
+    # ── Noise: glosa typo (primera mitad) / ref truncada (segunda mitad) por tx_id ──
+    glosa_tx = _split_indices(noise_tx, 2)[0]
+    ref_tx   = _split_indices(noise_tx, 2)[1]
+    for tx in glosa_tx:
+        i = _idx_de(tx)
+        if i is not None:
+            df.at[i, "Glosa Contable"] = _variar_descripcion(str(df.at[i, "Glosa Contable"]))
+    for tx in ref_tx:
+        i = _idx_de(tx)
+        if i is not None:
+            df.at[i, "Nº Referencia"] = _truncar_referencia(str(df.at[i, "Nº Referencia"]))
 
-    # ── Nivel 2: Cut-off de mes en Fecha Contable ──
-    # EXCLUIR partidas manuales
-    for i in range(n):
-        if i in idx_partidas_manuales:
-            continue
-        fecha = pd.to_datetime(df.at[i, "Fecha Contable"])
-        _, ultimo = monthrange(fecha.year, fecha.month)
-        if fecha.day >= ultimo - 1:
-            if random.random() < 0.35:
-                nueva = _fecha_cutoff(fecha)
-                df.at[i, "Fecha Contable"] = nueva.strftime("%Y-%m-%d")
+    # ── Noise: fechas envejecidas (mapa_env — libro-side) ──
+    tx_to_idx = {df.at[i, "tx_id"]: i for i in df.index}
+    for tx_id, fecha_str in mapa_env.items():
+        if tx_id in tx_to_idx:
+            df.at[tx_to_idx[tx_id], "Fecha Contable"] = fecha_str
 
-    # ── Nivel 2: Referencias incompletas (8% filas divergentes) ──
-    idx_ref = rng.choice(n, size=int(n * 0.08), replace=False)
-    for i in idx_ref:
-        if i not in divergent_idx:
-            continue
-        df.at[i, "Nº Referencia"] = _truncar_referencia(str(df.at[i, "Nº Referencia"]))
+    # ── Anomalias: split tx_id-keyed en 3 sub-tipos (ADR-4) ──
+    if anom_tx:
+        splits = _split_indices(anom_tx, 3)
+        dup_tx_ids   = set(splits[0])
+        grave_tx_ids = set(splits[1])
+        falt_tx_ids  = set(splits[2])
 
-    # ── Nivel 2: NULL en Nº Referencia (~3%) — fuerza matching por monto+fecha ──
-    idx_null_ref = rng.choice(n, size=int(n * ERROR_RATES["valores_null"]), replace=False)
-    df.loc[idx_null_ref, "Nº Referencia"] = np.nan
+        # Duplicado exacto (mismos tx_ids que cartola → coherencia cross-view)
+        dup_rows = df[df["tx_id"].isin(dup_tx_ids)].copy()
+        if not dup_rows.empty:
+            df = pd.concat([df, dup_rows], ignore_index=True)
 
-    # ── Nivel 3: Many-to-One ──
-    # Un depósito en cartola = suma de N registros individuales en libro
-    # Se crean grupos de 3-4 filas cuya suma equivale a una sola transacción
-    n_grupos = min(ERROR_RATES["many_to_one_grupos"], max(1, n // 10))  # Limitar a disponible
-    if n_grupos > 0:
-        idx_many = rng.choice(n, size=n_grupos, replace=False)
-        filas_many_to_one = []
-        idx_eliminar = []
-        for i in idx_many:
-            fila_base = df.loc[i].copy()  # Usar .loc en lugar de .iloc
-            monto_total = fila_base["Haber (CLP)"] if pd.notna(fila_base["Haber (CLP)"]) else fila_base["Debe (CLP)"]
-            if pd.isna(monto_total) or monto_total == 0:
-                continue
-            n_partes = random.randint(3, 4)
-            # Dividir el monto en partes no iguales
-            cortes = sorted(rng.integers(1, int(monto_total), size=n_partes - 1).tolist())
-            partes = [cortes[0]] + [cortes[k] - cortes[k-1] for k in range(1, len(cortes))] + [int(monto_total) - cortes[-1]]
-            for p, parte in enumerate(partes):
-                nueva_fila = fila_base.copy()
-                num_factura = random.randint(4000, 9999)
-                nueva_fila["Glosa Contable"] = f"Pago Factura {num_factura} {random.choice(['Proveedor A', 'Proveedor B', 'Proveedor C'])}"
-                nueva_fila["Nº Comprobante"] = fila_base["Nº Comprobante"] + f"-{p+1}"
-                nueva_fila["tx_id"] = f"{fila_base['tx_id']}-{chr(ord('a') + p)}"
-                if pd.notna(fila_base["Haber (CLP)"]):
-                    nueva_fila["Haber (CLP)"] = parte
-                else:
-                    nueva_fila["Debe (CLP)"] = parte
-                filas_many_to_one.append(nueva_fila)
-            idx_eliminar.append(i)
+        # Monto grave: fuera del ±1.5% tolerancia
+        for i in df.index[df["tx_id"].isin(grave_tx_ids)].tolist():
+            for col in ["Haber (CLP)", "Debe (CLP)"]:
+                val = df.at[i, col]
+                if pd.notna(val) and val > 0:
+                    base = float(val)
+                    # Alternancia par→lognormal / impar→transposición
+                    if i % 2 == 0:
+                        nuevo = float(_monto_lognormal(str(df.at[i, "Código Transacción"])[:3].lower()))
+                    else:
+                        nuevo = float(_transponer_digitos(base))
+                    # Garantizar divergencia grave: si por azar quedó dentro de
+                    # ±1.5% (p.ej. transposición de ceros finales por el redondeo
+                    # a centenas), forzar un error de monto inequívoco (+30%).
+                    if base and abs(nuevo - base) / base <= ERROR_RATES["variacion_monto_pct"]:
+                        nuevo = round(base * 1.30, -2)
+                    df.at[i, col] = nuevo
+                    break
 
-        # Eliminar TODAS las filas originales de una vez, luego agregar las nuevas
-        if idx_eliminar:
-            df = df.drop(index=idx_eliminar).reset_index(drop=True)
-        if filas_many_to_one:
-            df = pd.concat([df, pd.DataFrame(filas_many_to_one)], ignore_index=True)
-
-    # ── Nivel 3: Registros duplicados de comisión (~2.5%) ──
-    idx_com = df.index[df["Código Transacción"].str.startswith("COM", na=False)].tolist()
-    if idx_com:
-        n_dup_com = max(1, int(len(idx_com) * 0.30))
-        idx_dup   = random.sample(idx_com, min(n_dup_com, len(idx_com)))
-        duplicados_com = df.iloc[idx_dup].copy()
-        df = pd.concat([df, duplicados_com], ignore_index=True)
-
-    # ── Nivel 3: Campos vacíos (~5%) ──
-    for col in ["Glosa Contable", "Código Transacción"]:
-        if col in df.columns:
-            idx_empty = rng.choice(len(df), size=int(len(df) * ERROR_RATES["campos_vacios"]), replace=False)
-            df.loc[idx_empty, col] = ""
-
-    # ── Nivel 3: NULL en montos (~3%) ──
-    for col in ["Debe (CLP)", "Haber (CLP)", "Saldo"]:
-        if col in df.columns:
-            idx_null = rng.choice(len(df), size=int(len(df) * ERROR_RATES["valores_null"]), replace=False)
-            df.loc[idx_null, col] = np.nan
-
-    # ── Nivel 3: Eliminar 1-2 registros (cheques girados y no cobrados) ──
-    min_f, max_f = ERROR_RATES["registros_faltantes"]
-    n_faltantes  = random.randint(min_f, max_f)
-    if len(df) > n_faltantes:
-        idx_eliminar = rng.choice(len(df), size=n_faltantes, replace=False)
-        df = df.drop(index=idx_eliminar).reset_index(drop=True)
+        # Registros faltantes: DROP de libro (cartola los mantiene)
+        falt_indices = df.index[df["tx_id"].isin(falt_tx_ids)].tolist()
+        if falt_indices:
+            df = df.drop(index=falt_indices).reset_index(drop=True)
 
     return df
